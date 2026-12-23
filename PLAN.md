@@ -1,19 +1,32 @@
 # PLAN — chat-inflation
 
 Dockerized website that keeps an automatic, calendar-driven mirror of Eurostat price
-statistics (HICP flash + final, PPI, import prices) and lets users chat about it. The
-backend downloads and serves data; the static SPA elaborates in the browser.
+statistics (HICP, PPI on three markets, import prices) in **PostgreSQL** and lets users
+chat about it. The backend downloads data and runs the analyst agent; the static SPA
+renders tables/charts and exports Excel.
+
+> **v0.2 scope change (2026-12-23, user decisions):** (1) the flash/first-release flows
+> (`PRC_HICP_FPD`, legacy `PRC_HICP_FP`) are gone — the regular `PRC_HICP_MINR` flow already
+> contains flash values, overwritten by finals; (2) PPI adds the non-domestic flow
+> (`STS_INPPND_M`, all three `indic_bt` codes); (3) the contributions flow (`PRC_HICP_CTR`) is
+> no longer mirrored — the agent computes contributions (monthly = current-year weights × annual
+> rate, which reproduces Eurostat's published series to rounding; annual = exact dual-weight
+> decomposition on annual-average indices, verified against CTR before removal); (4) all data
+> moved from parquet+SQLite to a compose-managed PostgreSQL, and the agent moved server-side
+> (`POST /api/agent`, SSE) — the browser bundle/DuckDB-WASM layer was removed (user chose
+> "server-side only, single store").
 
 ## Decisions (confirmed with the user)
 
 | Topic | Decision |
 |---|---|
-| Frontend | Custom lightweight SPA, TypeScript compiled with `tsc`, zero framework, Bootstrap 5 + Chart.js + ExcelJS + DuckDB-WASM from CDN |
-| LLM elaboration | Typed tools for common questions **and** a `run_sql` tool. Common analyses run locally (DuckDB-WASM over a headline parquet bundle); full-detail / PPI / import-price SQL runs on `POST /api/query` (server DuckDB + chatdb AST guardrail) |
-| Data scope | HICP: full ECOICOP ver.2 detail (latest + first-released vintages) for the server, headline set (TOTAL, 12 divisions, flash aggregates) for the browser bundle; item weights; official EA contributions; PPI (`STS_INPP_M`); import prices (`STS_INPI_M`) |
-| Tools | `contributions` calculator (weights × annual rate, any geo) is a first-class tool, plus Eurostat's official EA contributions |
-| Access | Public, no auth, behind NPM. LLM proxy rate-limited: global ≤100 calls/min (provider limit) + per-IP cap |
-| Geos | All European geos published by Eurostat; **UK and US excluded**; `EA`/`EU` (changing composition) are the canonical aggregates |
+| Frontend | Custom lightweight SPA, TypeScript compiled with `tsc`, zero framework, Bootstrap 5 + Chart.js + ExcelJS from CDN; no local data layer (v0.2) |
+| Elaboration | Server-side agent: typed tools + guarded `run_sql` on PostgreSQL (v0.2; was browser DuckDB-WASM + server DuckDB) |
+| Storage | PostgreSQL 17 (compose `db` service, named volume) — data tables, labels, releases, stamps, run log (v0.2; was parquet partitions + SQLite) |
+| Data scope | HICP: full ECOICOP ver.2 detail, single vintage; item weights (2023→); PPI total + domestic + non-domestic; import prices. **No** first-release vintages, **no** contributions mirror |
+| Tools | `contributions` calculator (monthly weight-share formula + exact annual dual-weight) replaces the CTR flow |
+| Access | Public, no auth, behind NPM. Agent endpoint rate-limited: global 30/min + per-IP 6/min |
+| Geos | All European geos published by Eurostat; **UK and US excluded**; `EA`/`EU` for HICP, fixed `EA21`/`EA20`/`EU27_2020` for STS |
 
 ## Verified source facts (live probes, 2026-12-23)
 
@@ -69,19 +82,21 @@ Tools: `latest_inflation`, `inflation_series`, `compare_geos`, `flash_vs_final`,
 `release_calendar`, `run_sql`. Final message = JSON `{"summary": md, "views": [{"title","kind","result","x","series"|"y"}]}`;
 each view references a result set produced by a tool → table / chart / Excel.
 
-## Steps
-0. Scaffold (uv, src/, config/app.toml, .env.example, Dockerfile, compose, README + changelog). — done
-1. `eurostat.py` client + JSON-stat parser, `calendar.py`; pytest with live-captured fixtures. — done
-2. `store.py` (parquet + SQLite) and `ingest.py` (full + incremental + web bundle); run a real full ingest. — done
-   (39.8 M rows, 44 HICP geos, legacy flash backfill; Eurostat 413 limit → per-unit slices)
-3. `app.py`: static, `/api/status`, `/api/query` (guardrail), `/api/chat` (proxy, limits); tests. — done
-4. `scheduler.py`, CLI, Docker build + compose up; healthcheck verified. — scheduler + CLI done, Docker in progress
-5. Frontend TS: layout, data load, tools, agent loop, tables/charts, Excel; `node --test` with scripted model. — done, E2E verified in a real browser
-6. E2E in a real browser against the real LLM; README/CHANGELOG; commits per step. — in progress
+## Steps (v0.2 rework — status)
+1. PostgreSQL layer (`db.py`: pools, schema, subset replace, labels, state) + compose `db` service. — done
+2. Ingest rewrite (per-geo subset replace + cutoff; nd PPI; flows dropped); full fresh ingest into Postgres. — done
+3. Contributions formulas validated against published `PRC_HICP_CTR` (simple monthly = exact match to
+   rounding; annual = exact dual-weight decomposition); calculator tool implemented. — done
+4. Server-side agent (`agent.py`: tools, loop, steer, SSE) + FastAPI rewire; pytest suite on a dedicated
+   `chat_inflation_test` database; node tests for the SSE parser. — done
+5. SPA slimmed (chat → SSE → render → Excel/CSV); tsc + node tests green. — done
+6. Docker rebuild, container E2E in a real browser, docs, push. — in progress
 
 ## Deviations from the original plan (learned while building)
 - PPI also mirrors the domestic market (`STS_INPPD_M`); industry total is `B-D`, not `B-E`.
-- Flash history before 2026 only exists in the legacy `PRC_HICP_FP` → frozen "legacy flash" slices merged into
-  `hicp_first_release` (`CP00` → `TOTAL`).
+- The regular HICP flow already contains flash values → single vintage table (v0.2 decision).
 - `EA`/`EU` do not exist in STS price statistics (fixed `EA21`/`EA20`/`EU27_2020`); typed STS tools map them.
-- Headline bundle includes all ~45 analytical aggregates (energy components, core measures, administered prices).
+- Eurostat's published contributions equal `w(year)/1000 × annual rate` for every month (verified to
+  rounding); the exact January/annual decomposition needs both weight years — implemented per user spec.
+- psycopg uses `%s` placeholders; `round(double,int)` needs `::numeric`; AVG returns `Decimal` unless
+  cast to `float8` — all three bit the first run and are pinned in tests now.
