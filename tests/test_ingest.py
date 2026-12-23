@@ -4,6 +4,7 @@ import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import httpx
 import polars as pl
 import pytest
 import respx
@@ -25,6 +26,7 @@ FLOWS = {
     "sts_inppd_m": "sts_inppd_m_ea20.json",
     "sts_inpi_m": "sts_inpi_m_ea20.json",
 }
+PER_UNIT = {"prc_hicp_minr", "prc_hicp_fpd"}
 
 
 def make(tmp_path: Path) -> tuple[Ingestor, Store]:
@@ -60,12 +62,41 @@ def make(tmp_path: Path) -> tuple[Ingestor, Store]:
     return Ingestor(cfg, EurostatClient(cfg.eurostat), store), store
 
 
+def fixture_payload(flow: str) -> dict:
+    return json.loads((FIXTURES / FLOWS[flow]).read_text())
+
+
+def filter_payload(payload: dict, dim: str, codes: list[str]) -> dict:
+    """Restrict a JSON-stat payload to requested codes of one dimension (mimics the API)."""
+    sizes, ids = payload["size"], payload["id"]
+    cats = payload["dimension"][dim]["category"]["index"]
+    stride = 1
+    for s in sizes[ids.index(dim) + 1 :]:
+        stride *= s
+    codes_in_order = list(cats)
+    out = {
+        k: v
+        for k, v in payload["value"].items()
+        if codes_in_order[int(k) // stride % sizes[ids.index(dim)]] in codes
+    }
+    status = {k: v for k, v in payload.get("status", {}).items() if k in out}
+    return {**payload, "value": out, "status": status}
+
+
 @pytest.fixture
 async def mocked():
     with respx.mock(base_url=BASE, assert_all_called=False) as mock:
-        routes = {flow: mock.get(f"/{flow}") for flow in FLOWS}
-        for flow, route in routes.items():
-            route.respond(200, json=json.loads((FIXTURES / FLOWS[flow]).read_text()))
+        routes = {}
+        for flow in FLOWS:
+            payload = fixture_payload(flow)
+            route = mock.get(f"/{flow}")
+            if flow in PER_UNIT:
+                route.side_effect = lambda req, p=payload: httpx.Response(
+                    200, json=filter_payload(p, "unit", req.url.params.get_list("unit"))
+                )
+            else:
+                route.respond(200, json=payload)
+            routes[flow] = route
         yield routes
 
 
@@ -80,12 +111,15 @@ def read(store: Store, table: str, geo: str) -> pl.DataFrame:
 
 
 def slice_params(route: respx.Route) -> list[dict[str, list[str]]]:
-    """Query params of the slice downloads (the freshness probes use a single unit)."""
+    """Query params of slice downloads, excluding the freshness probes (single unit / coicop18)."""
     out = []
     for call in route.calls:
         items = call.request.url.params.multi_items()
-        if len([v for k, v in items if k == "unit"]) > 1:
-            out.append({k: [v for kk, v in items if kk == k] for k, _ in items})
+        keys = {k for k, _ in items}
+        single_unit = len([v for k, v in items if k == "unit"]) == 1
+        if "coicop18" in keys or (single_unit and ("nace_r2" in keys or "cpa2_1" in keys)):
+            continue
+        out.append({k: [v for kk, v in items if kk == k] for k, _ in items})
     return out
 
 
@@ -94,26 +128,28 @@ async def test_full_then_incremental_hicp_slice(mocked, tmp_path):
     ing, store = make(tmp_path)
     scope_file(store, {"hicp_latest": ["EA"]})
     report = await ing.ingest("hicp", full=True, only_tables=("hicp_latest",))
-    assert report.ok and report.rows == 18
+    assert report.ok and report.rows == 18 and report.slices == 4  # one request per unit
     frame = read(store, "hicp_latest", "EA")
     assert frame.columns == ["unit", "item", "geo", "period", "value", "flag"]
     assert frame["item"].unique().sort().to_list() == ["CP01", "FOOD", "TOTAL"]
-    assert "sinceTimePeriod" not in slice_params(mocked["prc_hicp_minr"])[0]
+    assert set(frame["unit"].to_list()) == {"RCH_A", "RCH_M"}  # I15/I25 slices were empty
+    full_calls = slice_params(mocked["prc_hicp_minr"])
+    assert len(full_calls) == 4 and all("sinceTimePeriod" not in c for c in full_calls)
     assert (await store.get_stamp("prc_hicp_minr")) == datetime.fromisoformat(
         "2026-12-17T11:00:00+01:00"
     )
-    assert (store.raw_dir / "prc_hicp_minr" / "EA.json.gz").exists()
+    assert (store.raw_dir / "prc_hicp_minr" / "EA_RCH_A.json.gz").exists()
 
     # Incremental: re-downloads from (latest − 15 months) and replaces that window only.
     report = await ing.ingest("hicp", full=False, only_tables=("hicp_latest",))
     assert report.ok and read(store, "hicp_latest", "EA").height == 18
-    params = slice_params(mocked["prc_hicp_minr"])[-1]
-    assert params["sinceTimePeriod"] == ["2025-08"] and params["unit"] == [
-        "RCH_A",
-        "RCH_M",
-        "I15",
-        "I25",
+    incr_calls = slice_params(mocked["prc_hicp_minr"])[4:]
+    assert [c["unit"] for c in incr_calls] == [["RCH_A"], ["RCH_M"], ["I15"], ["I25"]]
+    # units with stored rows are re-downloaded from (latest − 15 months); empty ones in full
+    assert incr_calls[0]["sinceTimePeriod"] == ["2025-08"] and incr_calls[1]["sinceTimePeriod"] == [
+        "2025-08"
     ]
+    assert all("sinceTimePeriod" not in c for c in incr_calls[2:])
 
 
 @pytest.mark.asyncio
@@ -155,9 +191,7 @@ async def test_ppi_markets_share_one_partition(mocked, tmp_path):
     await ing.ingest("ppi", full=False)
     assert read(store, "ppi", "EA20").height == 16
     for flow in ("sts_inpp_m", "sts_inppd_m"):
-        assert slice_params(mocked[flow])[-1]["sinceTimePeriod"] == [
-            "2025-07"
-        ]  # 2026-10 − 15 months
+        assert slice_params(mocked[flow])[-1]["sinceTimePeriod"] == ["2025-07"]  # 2026-10 − 15m
 
 
 @pytest.mark.asyncio
@@ -182,6 +216,7 @@ async def test_empty_slice_never_wipes_existing_partition(mocked, tmp_path):
         "value": {},
         "dimension": {},
     }
+    mocked["prc_hicp_minr"].side_effect = None
     mocked["prc_hicp_minr"].respond(200, json=empty)
     await ing.ingest("hicp", full=False, only_tables=("hicp_latest",))
     assert read(store, "hicp_latest", "EA").height == 18
@@ -205,7 +240,7 @@ async def test_web_bundle_and_manifest(mocked, tmp_path):
     items = ing.headline_items()
     assert (
         "TOTAL" in items and "CP12" in items and "FOOD" in items
-    )  # flash aggregate picked up from FLS rows
+    )  # flash aggregates come from the FLS rows
     events = [
         ReleaseEvent(
             day=date(2027, 1, 6),
@@ -242,17 +277,10 @@ async def test_web_bundle_and_manifest(mocked, tmp_path):
 async def test_discover_geos_and_stale_detection(mocked, tmp_path):
     ing, store = make(tmp_path)
     geos = await ing.discover_geos()
-    assert (
-        geos["hicp_latest"] == ["EA"]
-        and geos["ppi"] == ["EA20"]
-        and geos["import_prices"] == ["EA20"]
-    )
+    assert geos["hicp_latest"] == ["EA"] and geos["ppi"] == ["EA20"]
+    assert geos["import_prices"] == ["EA20"]
     assert (store.root / "scope.json").exists()
-    assert set(await ing.stale_flows("hicp")) == {
-        "prc_hicp_ctr",
-        "prc_hicp_fpd",
-        "prc_hicp_iw",
-        "prc_hicp_minr",
-    }
+    stale = set(await ing.stale_flows("hicp"))
+    assert stale == {"prc_hicp_ctr", "prc_hicp_fpd", "prc_hicp_iw", "prc_hicp_minr"}
     await store.set_stamp("prc_hicp_minr", datetime.fromisoformat("2026-12-17T11:00:00+01:00"))
     assert "prc_hicp_minr" not in await ing.stale_flows("hicp")

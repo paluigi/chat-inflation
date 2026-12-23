@@ -77,6 +77,8 @@ class SliceSpec:
     period_col: str
     value_col: str
     archive_key: str
+    # Rows of the partition that this slice replaces (constant column values).
+    subset: dict[str, str] = field(default_factory=dict)
 
 
 class Ingestor:
@@ -144,34 +146,39 @@ class Ingestor:
     # --- Slice specs ----------------------------------------------------------------------
 
     def slice_specs(self, table: str, geo: str) -> list[SliceSpec]:
+        """Download slices for one geo. HICP is split per unit: Eurostat answers 413 above ~5 MB."""
         scope = self._cfg.scope
         if table == "hicp_latest":
             return [
                 SliceSpec(
                     table,
                     "prc_hicp_minr",
-                    {"geo": geo, "unit": scope.hicp_units},
+                    {"geo": geo, "unit": unit},
                     RENAME_HICP,
                     ("freq",),
                     {},
                     "period",
                     "value",
-                    geo,
+                    f"{geo}_{unit}",
+                    {"unit": unit},
                 )
+                for unit in scope.hicp_units
             ]
         if table == "hicp_first_release":
             return [
                 SliceSpec(
                     table,
                     "prc_hicp_fpd",
-                    {"geo": geo, "unit": scope.first_release_units},
+                    {"geo": geo, "unit": unit},
                     RENAME_HICP,
                     ("freq",),
                     {},
                     "period",
                     "value",
-                    geo,
+                    f"{geo}_{unit}",
+                    {"unit": unit},
                 )
+                for unit in scope.first_release_units
             ]
         if table == "hicp_weights":
             return [
@@ -219,6 +226,7 @@ class Ingestor:
                     "period",
                     "value",
                     f"{m.name}_{geo}",
+                    {"market": m.name},
                 )
                 for m in scope.ppi_markets
             ]
@@ -355,13 +363,20 @@ class Ingestor:
     async def _ingest_slice(self, spec: SliceSpec, *, full: bool, report: IngestReport) -> int:
         geo = spec.filters["geo"]
         filters = dict(spec.filters)
-        market = spec.extra.get("market")
         partition = self._store.read_partition(spec.table, geo)
         same = partition
         others = None
-        if partition is not None and market is not None and "market" in partition.columns:
-            same = partition.filter(pl.col("market") == market)
-            others = partition.filter(pl.col("market") != market)
+        if (
+            partition is not None
+            and spec.subset
+            and all(c in partition.columns for c in spec.subset)
+        ):
+            cond = None
+            for column, value in spec.subset.items():
+                term = pl.col(column) == value
+                cond = term if cond is None else cond & term
+            same = partition.filter(cond)
+            others = partition.filter(~cond)
         # Incremental: re-download from (latest stored period − lookback) and replace those rows.
         cutoff: str | None = None
         if not full and same is not None and same.height and spec.period_col == "period":
@@ -388,19 +403,14 @@ class Ingestor:
         frame = self._harmonize(frame, spec)
 
         if frame.height == 0:
-            # Nothing published for this slice: keep the other markets, never wipe data on a hiccup.
-            if others is not None and others.height:
-                self._store.write_partition(spec.table, geo, others)
-            elif not full and partition is not None and partition.height:
-                return 0
-            else:
-                self._store.drop_partition(spec.table, geo)
-            logger.info(
-                "%s %s: no data (partition=%s)",
-                spec.table,
-                geo,
-                "kept" if others is not None or partition is not None else "dropped",
-            )
+            # Nothing published for this slice. Full refresh: the subset disappears (keep the
+            # other subsets). Incremental: never wipe data because of one empty answer.
+            if full:
+                if others is not None and others.height:
+                    self._store.write_partition(spec.table, geo, others)
+                else:
+                    self._store.drop_partition(spec.table, geo)
+            logger.info("%s %s: empty slice (%s)", spec.table, geo, "full" if full else "kept")
             return 0
 
         # Rows to preserve from the existing partition: the other markets, and — on an
