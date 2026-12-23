@@ -42,6 +42,7 @@ def _configure_logging() -> None:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         app_logger.addHandler(handler)
     app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False  # the CLI's basicConfig root handler would duplicate lines
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
