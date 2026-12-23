@@ -1,0 +1,346 @@
+{
+ "version": "2.0",
+ "class": "dataset",
+ "label": "Producer prices in industry, non domestic market - monthly data",
+ "source": "ESTAT",
+ "updated": "2026-12-23T11:00:00+0100",
+ "value": {
+  "0": 2.2,
+  "1": 2.2,
+  "2": 1.4,
+  "3": 0.3,
+  "4": 0.3,
+  "5": -0.2,
+  "6": -0.1,
+  "7": 0.0,
+  "8": 0.1,
+  "9": -0.1,
+  "10": -0.4,
+  "11": -0.9,
+  "12": -0.6,
+  "13": -1.1,
+  "14": 1.5,
+  "15": 3.0,
+  "16": 3.8,
+  "17": 4.0,
+  "18": 4.8,
+  "19": 5.5,
+  "20": 6.5,
+  "21": 7.3,
+  "23": 1.8,
+  "24": 2.1,
+  "25": 1.6,
+  "26": 0.7,
+  "27": 0.5,
+  "28": 0.5,
+  "29": 0.6,
+  "30": 0.4,
+  "31": 0.5,
+  "32": 0.5,
+  "33": 0.3,
+  "34": 0.0,
+  "35": 0.3,
+  "36": -0.3,
+  "37": 1.7,
+  "38": 3.5,
+  "39": 4.3,
+  "40": 4.6,
+  "41": 4.6,
+  "42": 5.9,
+  "43": 6.8,
+  "44": 7.3
+ },
+ "status": {
+  "0": "i",
+  "1": "i",
+  "2": "i",
+  "3": "i",
+  "4": "i",
+  "5": "i",
+  "6": "i",
+  "7": "i",
+  "8": "i",
+  "9": "i",
+  "10": "i",
+  "11": "i",
+  "12": "i",
+  "13": "i",
+  "14": "i",
+  "15": "i",
+  "16": "i",
+  "17": "i",
+  "18": "i",
+  "19": "i",
+  "20": "i",
+  "21": "i",
+  "23": "i",
+  "24": "i",
+  "25": "i",
+  "26": "i",
+  "27": "i",
+  "28": "i",
+  "29": "i",
+  "30": "i",
+  "31": "i",
+  "32": "i",
+  "33": "i",
+  "34": "i",
+  "35": "i",
+  "36": "i",
+  "37": "i",
+  "38": "i",
+  "39": "i",
+  "40": "i",
+  "41": "i",
+  "42": "i",
+  "43": "i",
+  "44": "i"
+ },
+ "id": [
+  "freq",
+  "indic_bt",
+  "nace_r2",
+  "s_adj",
+  "unit",
+  "geo",
+  "time"
+ ],
+ "size": [
+  1,
+  2,
+  1,
+  1,
+  1,
+  1,
+  23
+ ],
+ "dimension": {
+  "freq": {
+   "label": "Time frequency",
+   "category": {
+    "index": {
+     "M": 0
+    },
+    "label": {
+     "M": "Monthly"
+    }
+   }
+  },
+  "indic_bt": {
+   "label": "Business trend indicator",
+   "category": {
+    "index": {
+     "PRC_PRR_NDOM": 0,
+     "PRC_PRR_NDOM_EU": 1
+    },
+    "label": {
+     "PRC_PRR_NDOM": "Non-domestic producer prices",
+     "PRC_PRR_NDOM_EU": "Non-domestic producer prices - euro area"
+    }
+   }
+  },
+  "nace_r2": {
+   "label": "Statistical classification of economic activities in the European Community (NACE Rev. 2)",
+   "category": {
+    "index": {
+     "B-D": 0
+    },
+    "label": {
+     "B-D": "Mining and quarrying; manufacturing; electricity, gas, steam and air conditioning supply"
+    }
+   }
+  },
+  "s_adj": {
+   "label": "Seasonal adjustment",
+   "category": {
+    "index": {
+     "NSA": 0
+    },
+    "label": {
+     "NSA": "Unadjusted data (i.e. neither seasonally adjusted nor calendar adjusted data)"
+    }
+   }
+  },
+  "unit": {
+   "label": "Unit of measure",
+   "category": {
+    "index": {
+     "PCH_SM": 0
+    },
+    "label": {
+     "PCH_SM": "Percentage change compared to same period in previous year"
+    }
+   }
+  },
+  "geo": {
+   "label": "Geopolitical entity (reporting)",
+   "category": {
+    "index": {
+     "EA20": 0
+    },
+    "label": {
+     "EA20": "Euro area \u2013 20 countries (2023-2025)"
+    }
+   }
+  },
+  "time": {
+   "label": "Time",
+   "category": {
+    "index": {
+     "2025-01": 0,
+     "2025-02": 1,
+     "2025-03": 2,
+     "2025-04": 3,
+     "2025-05": 4,
+     "2025-06": 5,
+     "2025-07": 6,
+     "2025-08": 7,
+     "2025-09": 8,
+     "2025-10": 9,
+     "2025-11": 10,
+     "2025-12": 11,
+     "2026-01": 12,
+     "2026-02": 13,
+     "2026-03": 14,
+     "2026-04": 15,
+     "2026-05": 16,
+     "2026-06": 17,
+     "2026-07": 18,
+     "2026-08": 19,
+     "2026-09": 20,
+     "2026-10": 21,
+     "2026-11": 22
+    },
+    "label": {
+     "2025-01": "2025-01",
+     "2025-02": "2025-02",
+     "2025-03": "2025-03",
+     "2025-04": "2025-04",
+     "2025-05": "2025-05",
+     "2025-06": "2025-06",
+     "2025-07": "2025-07",
+     "2025-08": "2025-08",
+     "2025-09": "2025-09",
+     "2025-10": "2025-10",
+     "2025-11": "2025-11",
+     "2025-12": "2025-12",
+     "2026-01": "2026-01",
+     "2026-02": "2026-02",
+     "2026-03": "2026-03",
+     "2026-04": "2026-04",
+     "2026-05": "2026-05",
+     "2026-06": "2026-06",
+     "2026-07": "2026-07",
+     "2026-08": "2026-08",
+     "2026-09": "2026-09",
+     "2026-10": "2026-10",
+     "2026-11": "2026-11"
+    }
+   }
+  }
+ },
+ "extension": {
+  "lang": "EN",
+  "description": "Non-domestic industrial producer price indices measure the monthly development of transaction prices for the monthly industrial output of economic activities on non-domestic market. Data are broken down by NACE Rev. 2 activities and Main Industrial Groupings, with separate indicators for euro-area and non-euro-area markets, and expressed as indices and percentage changes.",
+  "id": "STS_INPPND_M",
+  "agencyId": "ESTAT",
+  "version": "1.0",
+  "datastructure": {
+   "id": "STS_INPPND_M",
+   "agencyId": "ESTAT",
+   "version": "202.0"
+  },
+  "annotation": [
+   {
+    "type": "CREATED",
+    "date": "2010-04-13T14:33:16+0200"
+   },
+   {
+    "type": "DISSEMINATION_DOI_XML",
+    "title": "<adms:identifier xmlns:adms=\"http://www.w3.org/ns/adms#\" xmlns:skos=\"http://www.w3.org/2004/02/skos/core.html\" xmlns:dct=\"http://purl.org/dc/terms/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><adms:Identifier rdf:about=\"https://doi.org/10.2908/STS_INPPND_M\"><skos:notation rdf:datatype=\"http://purl.org/spar/datacite/doi\">10.2908/STS_INPPND_M</skos:notation><dct:creator rdf:resource=\"http://publications.europa.eu/resource/authority/corporate-body/ESTAT\"/><dct:issued rdf:datatype=\"http://www.w3.org/2001/XMLSchema#date\">2023-01-23</dct:issued></adms:Identifier></adms:identifier>"
+   },
+   {
+    "type": "DISSEMINATION_EXPLANATORY_LINK",
+    "title": "text-category",
+    "href": "https://ec.europa.eu/eurostat/databrowser-backend/api/public/explanatory-notes/get/Info_note_STS_main_20240223.pdf"
+   },
+   {
+    "type": "DISSEMINATION_EXPLANATORY_LINK",
+    "title": "text-category",
+    "href": "https://ec.europa.eu/eurostat/databrowser-backend/api/public/explanatory-notes/get/Info_note_STS_main_20240223.pdf"
+   },
+   {
+    "type": "DISSEMINATION_EXPLANATORY_LINK",
+    "title": "text-category",
+    "href": "https://ec.europa.eu/eurostat/databrowser-backend/api/public/explanatory-notes/get/Info_note_STS_main_20240223.pdf",
+    "text": "Information note: base year"
+   },
+   {
+    "type": "DISSEMINATION_OBJECT_TYPE",
+    "title": "DATASET"
+   },
+   {
+    "type": "DISSEMINATION_TIMESTAMP_DATA",
+    "date": "2026-12-23T11:00:00+0100"
+   },
+   {
+    "type": "DISSEMINATION_TIMESTAMP_GLOBAL",
+    "date": "2026-12-23T11:00:00+0100"
+   },
+   {
+    "type": "DISSEMINATION_TIMESTAMP_PLANNED",
+    "date": "2026-12-23T11:00:00+0100"
+   },
+   {
+    "type": "ESMS_HTML",
+    "title": "Explanatory texts (metadata)",
+    "href": "https://ec.europa.eu/eurostat/cache/metadata/en/sts_esms.htm"
+   },
+   {
+    "type": "ESMS_SDMX",
+    "title": "Explanatory texts (metadata)",
+    "href": "https://ec.europa.eu/eurostat/api/dissemination/files?file=metadata/sts_esms.sdmx.zip"
+   },
+   {
+    "type": "OBS_COUNT",
+    "title": "9194875"
+   },
+   {
+    "type": "OBS_PERIOD_OVERALL_LATEST",
+    "title": "2026-11"
+   },
+   {
+    "type": "OBS_PERIOD_OVERALL_OLDEST",
+    "title": "1962-01"
+   },
+   {
+    "type": "SOURCE_INSTITUTIONS",
+    "text": "Eurostat"
+   },
+   {
+    "type": "UPDATE_DATA",
+    "date": "2026-12-23T11:00:00+0100"
+   },
+   {
+    "type": "UPDATE_STRUCTURE",
+    "date": "2026-12-09T11:00:00+0100"
+   }
+  ],
+  "status": {
+   "label": {
+    "i": "value imputed by Eurostat or other receiving agencies"
+   }
+  },
+  "positions-with-no-data": {
+   "freq": [],
+   "indic_bt": [],
+   "nace_r2": [],
+   "s_adj": [],
+   "unit": [],
+   "geo": [],
+   "time": [
+    22
+   ]
+  }
+ }
+}

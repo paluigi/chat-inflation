@@ -1,10 +1,9 @@
 import { renderSummary, renderView } from './views.js';
-import type { AgentEvent, Meta, QueryResult, StatusInfo, ViewSpec } from './types.js';
+import type { AgentEvent, QueryResult, StatusInfo, ViewSpec } from './types.js';
 
 const EXAMPLES = [
   'What is the latest euro area inflation, and how does it compare with the EU and the largest economies?',
   'Chart the euro area headline inflation rate since 2019.',
-  'How did the flash estimates for Germany compare with the final figures over the last two years?',
   'Which components contributed most to euro area inflation in the latest month?',
   'Show the annual rate of energy prices in Italy and France since 2022.',
   'Which countries had the highest food inflation in the latest month?',
@@ -146,7 +145,7 @@ export class Ui {
     if (event.type === 'tool') {
       const r = event.result;
       return {
-        label: `✔ ${event.name} → ${r.error ? `error: ${r.error.slice(0, 160)}` : `${r.rows} rows (${r.elapsedMs} ms, ${r.source})`}`,
+        label: `✔ ${event.name} → ${r.error ? `error: ${r.error.slice(0, 160)}` : `${r.row_count} rows (${r.elapsed_ms} ms)`}`,
         done: !r.error,
       };
     }
@@ -216,8 +215,8 @@ export class Ui {
     card.innerHTML = `
       <div class="card-body">
         <h2 class="h5">Tables and charts appear here</h2>
-        <p class="mb-2">Ask a question on the left. The analyst runs read-only queries on the Eurostat mirror and renders the results here — every table and chart can be downloaded as Excel or CSV.</p>
-        <p class="mb-0 small">Headline HICP data is analysed in your browser (DuckDB-WASM); full COICOP detail, producer prices and import prices are queried on the server.</p>
+        <p class="mb-2">Ask a question on the left. The analyst runs read-only queries on the Eurostat mirror (PostgreSQL) and renders the results here — every table and chart can be downloaded as Excel or CSV.</p>
+        <p class="mb-0 small">All queries run on this site's server against the public Eurostat data. Nothing is stored about you.</p>
       </div>`;
     this.views.appendChild(card);
   }
@@ -235,33 +234,20 @@ export class Ui {
     this.statusPills.innerHTML = '';
   }
 
-  setLoadProgress(message: string, fraction?: number): void {
-    let bar = document.getElementById('load-progress');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'load-progress';
-      bar.className = 'progress mb-2';
-      bar.style.height = '6px';
-      bar.innerHTML = '<div class="progress-bar progress-bar-striped progress-bar-animated" style="width:0%"></div>';
-      this.statusPills.prepend(bar);
-    }
-    const inner = bar.firstElementChild as HTMLElement;
-    inner.style.width = `${Math.round((fraction ?? 0) * 100)}%`;
-    bar.title = message;
-    if (fraction !== undefined && fraction >= 1) bar.remove();
-  }
-
-  showStatus(status: StatusInfo, meta: Meta | null): void {
+  showStatus(status: StatusInfo): void {
     this.clearStatus();
-    const lp = meta?.latest_periods ?? status.latest_periods;
+    const lp = status.latest_periods;
     const latest = lp?.hicp?.latest;
-    const final = lp?.hicp?.latest_final;
-    this.setStatus({ kind: 'ok', text: latest ? `HICP: ${latest}${final && final !== latest ? ' (flash)' : ''}` : 'HICP: –', title: `Latest HICP reference month (latest final: ${final ?? '–'})` });
+    this.setStatus({ kind: 'ok', text: latest ? `HICP: ${latest}` : 'HICP: –', title: 'Latest HICP reference month in the mirror' });
     if (lp?.ppi) this.setStatus({ kind: 'info', text: `PPI: ${lp.ppi}` });
     if (lp?.import_prices) this.setStatus({ kind: 'info', text: `Import prices: ${lp.import_prices}` });
-    const next = (meta?.next_releases ?? status.next_releases ?? [])[0];
+    const next = (status.next_releases ?? [])[0];
     if (next) this.setStatus({ kind: 'info', text: `Next release: ${next.day} ${KIND_LABEL[next.kind] ?? next.kind}` });
-    if (meta?.generated_at) this.setStatus({ kind: 'info', text: `Mirror updated ${meta.generated_at.slice(0, 10)}`, title: meta.generated_at });
+    const stamps = Object.values(status.dataset_updated ?? {});
+    if (stamps.length) {
+      const newest = stamps.sort().at(-1) ?? '';
+      this.setStatus({ kind: 'info', text: `Mirror updated ${newest.slice(0, 10)}`, title: newest });
+    }
   }
 
   private scrollLog(): void {

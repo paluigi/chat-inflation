@@ -101,6 +101,7 @@ class Ingestor:
         self._client = client
         self._db = db
         self._data_dir = Path(data_dir)
+        self._data_dir.mkdir(parents=True, exist_ok=True)
         self._labels: dict[str, dict[str, str]] = defaultdict(dict)
         self._labels_loaded = False
         self._geos: dict[str, list[str]] = {}
@@ -424,7 +425,11 @@ class Ingestor:
         return frame.select(order)
 
     def _archive(self, spec: SliceSpec, payload: bytes) -> None:
-        self._db.archive_raw(spec.flow, spec.archive_key, payload)
+        import gzip
+
+        path = self._data_dir / "raw" / spec.flow / f"{spec.archive_key}.json.gz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(payload, compresslevel=6))
 
     # --- Labels --------------------------------------------------------------------------
 
@@ -437,7 +442,9 @@ class Ingestor:
 
     async def _ensure_labels(self) -> None:
         if not self._labels_loaded:
-            self._labels = defaultdict(dict, await self._db.read_labels())
+            stored = await self._db.read_labels()
+            for dim, mapping in stored.items():
+                self._labels[dim].update(mapping)
             self._labels_loaded = True
 
     async def persist_labels(self) -> None:

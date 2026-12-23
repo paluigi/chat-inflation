@@ -73,9 +73,9 @@ export async function exportExcel(result: QueryResult, title: string): Promise<v
     ['Title', title],
     ['Source', 'Eurostat (HICP / PPI / import prices) via chat-inflation mirror'],
     ['Query', result.sql],
-    ['Rows', result.rowCount],
+    ['Rows', result.row_count],
     ['Truncated at server limit', result.truncated ? 'yes' : 'no'],
-    ['Executed in', result.source === 'local' ? 'browser (headline bundle)' : 'server (full mirror)'],
+    ['Executed on', 'server mirror (PostgreSQL)'],
     ['Exported', new Date().toISOString()],
   ]);
   info.getColumn(1).font = { bold: true };
@@ -134,7 +134,7 @@ export function renderView(spec: ViewSpec, result: QueryResult, options: ViewOpt
   h.textContent = title;
   const meta = document.createElement('div');
   meta.className = 'small text-body-secondary';
-  meta.textContent = `${result.rowCount.toLocaleString()} rows · ${result.source === 'local' ? 'in-browser data' : 'server mirror'} · ${result.elapsedMs} ms`;
+  meta.textContent = `${result.row_count.toLocaleString()} rows · server mirror · ${result.elapsed_ms} ms`;
   heading.append(h, meta);
   const buttons = document.createElement('div');
   buttons.className = 'btn-group btn-group-sm';
@@ -173,7 +173,7 @@ export function renderView(spec: ViewSpec, result: QueryResult, options: ViewOpt
 }
 
 function renderTable(container: HTMLElement, result: QueryResult, limit: number): void {
-  if (result.rowCount === 0) {
+  if (result.row_count === 0) {
     container.innerHTML = '<p class="text-body-secondary mb-0">No rows returned.</p>';
     return;
   }
@@ -204,10 +204,10 @@ function renderTable(container: HTMLElement, result: QueryResult, limit: number)
   table.append(thead, tbody);
   wrap.appendChild(table);
   container.appendChild(wrap);
-  if (result.rowCount > limit) {
+  if (result.row_count > limit) {
     const note = document.createElement('div');
     note.className = 'small text-body-secondary mt-1';
-    note.textContent = `Showing ${limit} of ${result.rowCount.toLocaleString()} rows — Excel/CSV export contains all ${result.truncated ? 'returned' : ''} rows.`;
+    note.textContent = `Showing ${limit} of ${result.row_count.toLocaleString()} rows — Excel/CSV export contains all ${result.truncated ? 'returned' : ''} rows.`;
     container.appendChild(note);
   }
 }

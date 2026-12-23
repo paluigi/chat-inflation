@@ -86,7 +86,7 @@ def _subset_sql(subset: dict[str, str], params: list[Any]) -> str:
     clauses = []
     for column, value in subset.items():
         params.append(value)
-        clauses.append(f"{column} = ${len(params)}")
+        clauses.append(f"{column} = %s")
     return " AND ".join(clauses)
 
 
@@ -114,6 +114,21 @@ class Database:
         await self._ro.open()
         async with self._rw.connection() as conn:
             await conn.execute(_SCHEMA)
+
+    async def truncate(self) -> None:
+        """Empty all tables (test helper)."""
+        async with self._pool().connection() as conn:
+            for table in (
+                "hicp_latest",
+                "hicp_weights",
+                "ppi",
+                "import_prices",
+                "labels",
+                "releases",
+                "stamps",
+                "ingest_runs",
+            ):
+                await conn.execute(f"TRUNCATE {table} CASCADE")
 
     async def close(self) -> None:
         for pool in (self._rw, self._ro):
@@ -149,6 +164,11 @@ class Database:
             row = await cursor.fetchone()
             return row[0] if row else None
 
+    async def row(self, sql: str, params: tuple | None = None) -> tuple | None:
+        async with self._pool(readonly=True).connection() as conn:
+            cursor = await conn.execute(sql, params)
+            return await cursor.fetchone()
+
     # --- data tables --------------------------------------------------------------------------
 
     async def latest_period(
@@ -156,7 +176,7 @@ class Database:
     ) -> str | None:
         params: list[Any] = [geo]
         where = _subset_sql(subset, params)
-        sql = f"SELECT max({period_col}) FROM {table} WHERE geo = $1"
+        sql = f"SELECT max({period_col}) FROM {table} WHERE geo = %s"
         if where:
             sql += f" AND {where}"
         return await self.one(sql, tuple(params))
@@ -174,13 +194,13 @@ class Database:
         """Delete the rows this slice covers (subset + optional period cutoff), insert the frame."""
         columns = TABLE_COLUMNS[table]
         params: list[Any] = [geo]
-        where = "geo = $1"
+        where = "geo = %s"
         subset_where = _subset_sql(subset, params)
         if subset_where:
             where += f" AND {subset_where}"
         if cutoff:
             params.append(cutoff)
-            where += f" AND {period_col} >= ${len(params)}"
+            where += f" AND {period_col} >= %s"
         inserted = 0
         async with self._pool().connection() as conn:
             async with conn.transaction():
@@ -197,7 +217,7 @@ class Database:
 
     async def table_summary(self, table: str, period_col: str = "period") -> dict[str, Any]:
         geos = await self.one(f"SELECT count(DISTINCT geo) FROM {table}")
-        stats = await self.one(
+        stats = await self.row(
             f"SELECT count(*), min({period_col})::text, max({period_col})::text FROM {table}"
         )
         rows, min_p, max_p = stats or (0, None, None)

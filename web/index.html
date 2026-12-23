@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Inflation Chat — Eurostat HICP, PPI and import prices</title>
-  <meta name="description" content="Ask questions about euro area, EU and national inflation (HICP flash and final), producer prices and import prices. Analysis in your browser; Excel export.">
+  <meta name="description" content="Ask questions about euro area, EU and national inflation (HICP), producer prices and import prices. Tables, charts and Excel export.">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
   <link href="styles.css" rel="stylesheet">
 </head>
@@ -23,8 +23,8 @@
         <div id="chat-log" class="chat-log flex-grow-1" aria-live="polite">
           <div class="message assistant">
             <div class="bubble">
-              <p class="mb-1"><strong>Hello.</strong> I answer questions about <strong>HICP inflation</strong> (flash and final releases), <strong>producer prices</strong> and <strong>import prices</strong> for the euro area, the EU and European countries, using the official Eurostat mirror kept up to date by this site.</p>
-              <p class="mb-0 text-body-secondary small">Ask for tables, charts, flash-vs-final revisions, contributions to inflation or upcoming release dates. Results can be downloaded as Excel.</p>
+              <p class="mb-1"><strong>Hello.</strong> I answer questions about <strong>HICP inflation</strong>, <strong>producer prices</strong> (total, domestic and export markets) and <strong>import prices</strong> for the euro area, the EU and European countries, using the official Eurostat mirror kept up to date by this site at every release.</p>
+              <p class="mb-0 text-body-secondary small">Ask for tables, charts, contributions to inflation or upcoming release dates. Results can be downloaded as Excel.</p>
             </div>
           </div>
         </div>
@@ -46,9 +46,8 @@
   </main>
 
   <footer class="container-fluid px-lg-4 py-2 border-top small text-body-secondary d-flex flex-wrap gap-3">
-    <span>Data: Eurostat — HICP (PRC_HICP_MINR / PRC_HICP_FPD / PRC_HICP_IW / PRC_HICP_CTR), producer prices (STS_INPP_M, STS_INPPD_M), import prices (STS_INPI_M).</span>
-    <span>Flash estimates are Eurostat's first published values; the latest month is often a flash.</span>
-    <span>Analysis of headline HICP runs in your browser; full-detail queries go to this site's server. Nothing is stored about you.</span>
+    <span>Data: Eurostat — HICP (PRC_HICP_MINR, PRC_HICP_IW), producer prices (STS_INPP_M, STS_INPPD_M, STS_INPPND_M), import prices (STS_INPI_M).</span>
+    <span>Queries run read-only on this site's server (PostgreSQL). Nothing is stored about you.</span>
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" crossorigin="anonymous"></script>

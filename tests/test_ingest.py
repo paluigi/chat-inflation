@@ -1,36 +1,31 @@
-"""Ingest pipeline against mocked Eurostat responses (real fixtures) and a temp store."""
+"""Ingest pipeline against mocked Eurostat responses (real fixtures) and the PostgreSQL test DB."""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import httpx
-import polars as pl
 import pytest
 import respx
 
-from chat_inflation.calendar import ReleaseEvent
 from chat_inflation.config import AppConfig
 from chat_inflation.eurostat import EurostatClient
 from chat_inflation.ingest import Ingestor
-from chat_inflation.store import Store
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
 FIXTURES = Path(__file__).parent / "fixtures"
 FLOWS = {
     "prc_hicp_minr": "prc_hicp_minr_ea.json",
-    "prc_hicp_fpd": "prc_hicp_fpd_ea.json",
-    "prc_hicp_fp": "prc_hicp_fp_ea.json",
     "prc_hicp_iw": "prc_hicp_iw_ea.json",
-    "prc_hicp_ctr": "prc_hicp_ctr_ea.json",
     "sts_inpp_m": "sts_inpp_m_ea20.json",
     "sts_inppd_m": "sts_inppd_m_ea20.json",
+    "sts_inppnd_m": "sts_inppnd_m_ea20.json",
     "sts_inpi_m": "sts_inpi_m_ea20.json",
 }
-PER_UNIT = {"prc_hicp_minr", "prc_hicp_fpd", "prc_hicp_fp"}
+PER_UNIT = {"prc_hicp_minr"}
 
 
-def make(tmp_path: Path) -> tuple[Ingestor, Store]:
+def make(db, tmp_path: Path) -> Ingestor:
     cfg = AppConfig.from_dict(
         {
             "server": {"data_dir": str(tmp_path / "data")},
@@ -44,7 +39,6 @@ def make(tmp_path: Path) -> tuple[Ingestor, Store]:
             "scope": {
                 "exclude_geos": ["UK", "US"],
                 "hicp_units": ["RCH_A", "RCH_M", "I15", "I25"],
-                "first_release_units": ["RCH_A", "RCH_M", "I15", "I25"],
                 "ppi_units": ["PCH_SM", "PCH_PRE", "I15", "I21"],
                 "import_units": ["PCH_SM", "PCH_PRE", "I15", "I21"],
                 "import_flow": "sts_inpi_m",
@@ -52,15 +46,19 @@ def make(tmp_path: Path) -> tuple[Ingestor, Store]:
                 "import_cpa": ["CPA_B-D", "CPA_C"],
                 "ppi_nace": ["B-D", "C"],
                 "ppi_markets": [
-                    {"name": "total", "flow": "sts_inpp_m", "indicator": "PRC_PRR"},
-                    {"name": "domestic", "flow": "sts_inppd_m", "indicator": "PRC_PRR_DOM"},
+                    {"name": "total", "flow": "sts_inpp_m", "indicators": ["PRC_PRR"]},
+                    {"name": "domestic", "flow": "sts_inppd_m", "indicators": ["PRC_PRR_DOM"]},
+                    {
+                        "name": "non_domestic",
+                        "flow": "sts_inppnd_m",
+                        "indicators": ["PRC_PRR_NDOM", "PRC_PRR_NDOM_EU"],
+                    },
                 ],
             },
             "ingest": {"lookback_months": 15, "archive_raw": True},
         }
     )
-    store = Store(tmp_path / "data")
-    return Ingestor(cfg, EurostatClient(cfg.eurostat), store), store
+    return Ingestor(cfg, EurostatClient(cfg.eurostat), db, tmp_path / "data")
 
 
 def fixture_payload(flow: str) -> dict:
@@ -101,14 +99,8 @@ async def mocked():
         yield routes
 
 
-def scope_file(store: Store, geos: dict[str, list[str]]) -> None:
-    (store.root / "scope.json").write_text(json.dumps(geos))
-
-
-def read(store: Store, table: str, geo: str) -> pl.DataFrame:
-    frame = store.read_partition(table, geo)
-    assert frame is not None
-    return frame
+def scope_file(ingestor: Ingestor, geos: dict[str, list[str]]) -> None:
+    ingestor._geos = geos
 
 
 def slice_params(route: respx.Route) -> list[dict[str, list[str]]]:
@@ -124,181 +116,103 @@ def slice_params(route: respx.Route) -> list[dict[str, list[str]]]:
     return out
 
 
+async def rows(db, sql: str):
+    _, records, _ = await db.run_readonly(sql, max_rows=5000)
+    return records
+
+
 @pytest.mark.asyncio
-async def test_full_then_incremental_hicp_slice(mocked, tmp_path):
-    ing, store = make(tmp_path)
-    scope_file(store, {"hicp_latest": ["EA"]})
+async def test_full_then_incremental_hicp_slice(mocked, test_db, tmp_path):
+    ing = make(test_db, tmp_path)
+    scope_file(ing, {"hicp_latest": ["EA"]})
     report = await ing.ingest("hicp", full=True, only_tables=("hicp_latest",))
     assert report.ok and report.rows == 18 and report.slices == 4  # one request per unit
-    frame = read(store, "hicp_latest", "EA")
-    assert frame.columns == ["unit", "item", "geo", "period", "value", "flag"]
-    assert frame["item"].unique().sort().to_list() == ["CP01", "FOOD", "TOTAL"]
-    assert set(frame["unit"].to_list()) == {"RCH_A", "RCH_M"}  # I15/I25 slices were empty
+    records = await rows(test_db, "SELECT unit, item, period, value, flag FROM hicp_latest")
+    assert {r["item"] for r in records} == {"CP01", "FOOD", "TOTAL"}
+    assert {r["unit"] for r in records} == {"RCH_A", "RCH_M"}  # I15/I25 slices were empty
     full_calls = slice_params(mocked["prc_hicp_minr"])
     assert len(full_calls) == 4 and all("sinceTimePeriod" not in c for c in full_calls)
-    assert (await store.get_stamp("prc_hicp_minr")) == datetime.fromisoformat(
+    assert (await test_db.get_stamp("prc_hicp_minr")) == datetime.fromisoformat(
         "2026-12-17T11:00:00+01:00"
     )
-    assert (store.raw_dir / "prc_hicp_minr" / "EA_RCH_A.json.gz").exists()
+    assert (Path(tmp_path) / "data" / "raw" / "prc_hicp_minr" / "EA_RCH_A.json.gz").exists()
 
     # Incremental: re-downloads from (latest − 15 months) and replaces that window only.
     report = await ing.ingest("hicp", full=False, only_tables=("hicp_latest",))
-    assert report.ok and read(store, "hicp_latest", "EA").height == 18
+    assert report.ok and len(await rows(test_db, "SELECT 1 FROM hicp_latest")) == 18
     incr_calls = slice_params(mocked["prc_hicp_minr"])[4:]
     assert [c["unit"] for c in incr_calls] == [["RCH_A"], ["RCH_M"], ["I15"], ["I25"]]
-    # units with stored rows are re-downloaded from (latest − 15 months); empty ones in full
-    assert incr_calls[0]["sinceTimePeriod"] == ["2025-08"] and incr_calls[1]["sinceTimePeriod"] == [
-        "2025-08"
-    ]
+    assert incr_calls[0]["sinceTimePeriod"] == ["2025-08"] and incr_calls[1]["sinceTimePeriod"] == ["2025-08"]
     assert all("sinceTimePeriod" not in c for c in incr_calls[2:])
 
 
 @pytest.mark.asyncio
-async def test_first_release_weights_and_contributions(mocked, tmp_path):
-    ing, store = make(tmp_path)
-    scope_file(
-        store, {"hicp_first_release": ["EA"], "hicp_weights": ["EA"], "hicp_contributions": ["EA"]}
-    )
-    report = await ing.ingest(
-        "hicp", full=True, only_tables=("hicp_first_release", "hicp_weights", "hicp_contributions")
-    )
-    assert report.ok and report.slices == 7  # 4 units + 1 legacy flash, weights, contributions
-    first = read(store, "hicp_first_release", "EA")
-    assert first.columns == ["unit", "item", "release", "geo", "period", "value", "flag"]
-    assert set(first["release"].to_list()) == {"FLS", "FIN"}
-    assert first.height == 20  # 8 FPD rows + 12 legacy flash rows
-    legacy = first.filter(
-        pl.col("period") == "2025-12", pl.col("item") == "TOTAL", pl.col("unit") == "RCH_A"
-    )
-    assert legacy["release"].to_list() == ["FLS"]  # CP00 → TOTAL recode
-    assert legacy["value"].to_list() == [2.0]
-    assert "CP00" not in set(first["item"].to_list())
-    weights = read(store, "hicp_weights", "EA")
-    assert weights.columns == ["item", "geo", "year", "weight", "flag"]
-    assert weights["year"].dtype == pl.Int32 and weights["year"].max() == 2026
-    contrib = read(store, "hicp_contributions", "EA")
-    assert contrib.columns == ["item", "geo", "period", "contribution", "flag"]
-    assert ing.labels["coicop18"]["TOTAL"] == "Total"
+async def test_weights_and_labels(mocked, test_db, tmp_path):
+    ing = make(test_db, tmp_path)
+    scope_file(ing, {"hicp_weights": ["EA"]})
+    report = await ing.ingest("hicp", full=True, only_tables=("hicp_weights",))
+    assert report.ok
+    records = await rows(test_db, "SELECT item, geo, year, weight FROM hicp_weights")
+    assert records and max(r["year"] for r in records) == 2026
+    labels = await test_db.read_labels()
+    assert labels["coicop18"]["TOTAL"] == "Total"
     # Incremental on annual weights still works (no window, full replacement).
     assert (await ing.ingest("hicp", full=False, only_tables=("hicp_weights",))).ok
-    assert read(store, "hicp_weights", "EA").height == weights.height
-    # The frozen legacy slice is re-downloadable without a window and never duplicates rows.
-    await ing.ingest("hicp", full=False, only_tables=("hicp_first_release",))
-    assert read(store, "hicp_first_release", "EA").height == 20
-    assert all("sinceTimePeriod" not in c for c in slice_params(mocked["prc_hicp_fp"]))
+    assert len(await rows(test_db, "SELECT 1 FROM hicp_weights")) == len(records)
 
 
 @pytest.mark.asyncio
-async def test_ppi_markets_share_one_partition(mocked, tmp_path):
-    ing, store = make(tmp_path)
-    scope_file(store, {"ppi": ["EA20"]})
+async def test_ppi_markets_share_one_geo(mocked, test_db, tmp_path):
+    ing = make(test_db, tmp_path)
+    scope_file(ing, {"ppi": ["EA20"]})
     report = await ing.ingest("ppi", full=True)
-    assert report.ok and report.rows == 16
-    frame = read(store, "ppi", "EA20")
-    assert frame.columns == ["unit", "market", "nace", "geo", "period", "value", "flag"]
-    assert sorted(frame["market"].unique().to_list()) == ["domestic", "total"]
-    # A second full refresh replaces both market slices without duplicating rows.
+    assert report.ok
+    records = await rows(test_db, "SELECT market, indic, nace, unit FROM ppi")
+    assert sorted({r["market"] for r in records}) == ["domestic", "non_domestic", "total"]
+    assert {r["indic"] for r in records if r["market"] == "non_domestic"} == {
+        "PRC_PRR_NDOM",
+        "PRC_PRR_NDOM_EU",
+    }
+    # Second full refresh and an incremental pass never duplicate rows.
     await ing.ingest("ppi", full=True)
-    assert read(store, "ppi", "EA20").height == 16
     await ing.ingest("ppi", full=False)
-    assert read(store, "ppi", "EA20").height == 16
-    for flow in ("sts_inpp_m", "sts_inppd_m"):
+    assert len(await rows(test_db, "SELECT 1 FROM ppi")) == len(records)
+    for flow in ("sts_inpp_m", "sts_inppd_m", "sts_inppnd_m"):
         assert slice_params(mocked[flow])[-1]["sinceTimePeriod"] == ["2025-07"]  # 2026-10 − 15m
 
 
 @pytest.mark.asyncio
-async def test_import_prices(mocked, tmp_path):
-    ing, store = make(tmp_path)
-    scope_file(store, {"import_prices": ["EA20"]})
+async def test_import_prices(mocked, test_db, tmp_path):
+    ing = make(test_db, tmp_path)
+    scope_file(ing, {"import_prices": ["EA20"]})
     report = await ing.ingest("import_prices", full=True)
-    assert report.ok and report.rows == 16
-    frame = read(store, "import_prices", "EA20")
-    assert frame.columns == ["unit", "cpa", "indic", "geo", "period", "value", "flag"]
-    assert set(frame["indic"].to_list()) == {"PRC_IMP", "PRC_IMP_EU"}
+    assert report.ok
+    records = await rows(test_db, "SELECT indic, cpa FROM import_prices")
+    assert {r["indic"] for r in records} == {"PRC_IMP", "PRC_IMP_EU"}
 
 
 @pytest.mark.asyncio
-async def test_empty_slice_never_wipes_existing_partition(mocked, tmp_path):
-    ing, store = make(tmp_path)
-    scope_file(store, {"hicp_latest": ["EA"]})
+async def test_empty_slice_never_wipes_existing_rows(mocked, test_db, tmp_path):
+    ing = make(test_db, tmp_path)
+    scope_file(ing, {"hicp_latest": ["EA"]})
     await ing.ingest("hicp", full=True, only_tables=("hicp_latest",))
-    empty = {
-        "id": ["freq", "unit", "coicop18", "geo", "time"],
-        "size": [1, 0, 0, 0, 0],
-        "value": {},
-        "dimension": {},
-    }
+    empty = {"id": ["freq", "unit", "coicop18", "geo", "time"], "size": [1, 0, 0, 0, 0], "value": {}, "dimension": {}}
     mocked["prc_hicp_minr"].side_effect = None
     mocked["prc_hicp_minr"].respond(200, json=empty)
     await ing.ingest("hicp", full=False, only_tables=("hicp_latest",))
-    assert read(store, "hicp_latest", "EA").height == 18
+    assert len(await rows(test_db, "SELECT 1 FROM hicp_latest")) == 18  # incremental keeps rows
     await ing.ingest("hicp", full=True, only_tables=("hicp_latest",))
-    assert not store.partition_path("hicp_latest", "EA").exists()
+    assert len(await rows(test_db, "SELECT 1 FROM hicp_latest")) == 0  # full refresh wipes
 
 
 @pytest.mark.asyncio
-async def test_web_bundle_and_manifest(mocked, tmp_path):
-    ing, store = make(tmp_path)
-    scope_file(
-        store,
-        {
-            "hicp_latest": ["EA"],
-            "hicp_first_release": ["EA"],
-            "hicp_weights": ["EA"],
-            "hicp_contributions": ["EA"],
-        },
-    )
-    await ing.ingest("hicp", full=True)
-    items = ing.headline_items()
-    assert (
-        "TOTAL" in items and "CP12" in items and "FOOD" in items
-    )  # flash aggregates come from the FLS rows
-    events = [
-        ReleaseEvent(
-            day=date(2027, 1, 6),
-            kind="hicp_flash",
-            title="Flash estimate inflation euro area",
-            at=datetime(2027, 1, 6, 10, tzinfo=UTC),
-        )
-    ]
-    manifest = await ing.build_web_bundle(events)
-    names = {k: v["file"] for k, v in manifest["files"].items()}
-    assert set(names) == {
-        "headline_latest",
-        "headline_first_release",
-        "weights",
-        "contributions",
-        "labels",
-        "releases",
-        "meta",
-    }
-    for filename in names.values():
-        assert (store.web_dir / filename).exists()
-    assert (store.web_dir / "manifest.json").exists()
-    latest = pl.read_parquet(store.web_dir / names["headline_latest"])
-    assert set(latest["unit"].to_list()) == {"RCH_A", "RCH_M"}
-    labels = json.loads((store.web_dir / names["labels"]).read_text())
-    assert labels["geo"]["EA"].startswith("Euro area") and labels["item"]["TOTAL"] == "Total"
-    meta = json.loads((store.web_dir / names["meta"]).read_text())
-    assert meta["latest_periods"]["hicp"]["latest"] == "2026-11"
-    assert meta["next_releases"][0]["kind"] == "hicp_flash"
-    assert meta["tables"]["hicp_latest"]["rows"] == 18
-
-
-@pytest.mark.asyncio
-async def test_discover_geos_and_stale_detection(mocked, tmp_path):
-    ing, store = make(tmp_path)
+async def test_discover_geos_and_stale_detection(mocked, test_db, tmp_path):
+    ing = make(test_db, tmp_path)
     geos = await ing.discover_geos()
     assert geos["hicp_latest"] == ["EA"] and geos["ppi"] == ["EA20"]
     assert geos["import_prices"] == ["EA20"]
-    assert (store.root / "scope.json").exists()
+    assert (Path(tmp_path) / "data" / "scope.json").exists()
     stale = set(await ing.stale_flows("hicp"))
-    assert stale == {
-        "prc_hicp_ctr",
-        "prc_hicp_fpd",
-        "prc_hicp_fp",
-        "prc_hicp_iw",
-        "prc_hicp_minr",
-    }
-    await store.set_stamp("prc_hicp_minr", datetime.fromisoformat("2026-12-17T11:00:00+01:00"))
+    assert stale == {"prc_hicp_iw", "prc_hicp_minr"}
+    await test_db.set_stamp("prc_hicp_minr", datetime.fromisoformat("2026-12-17T11:00:00+01:00"))
     assert "prc_hicp_minr" not in await ing.stale_flows("hicp")
