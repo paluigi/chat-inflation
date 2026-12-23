@@ -1,99 +1,46 @@
-"""Ingest: Eurostat slices → parquet partitions, geo discovery, freshness checks, web bundle.
+"""Ingest: Eurostat slices → PostgreSQL, geo discovery, freshness checks.
 
-Tables are partitioned by geo (one parquet per country/aggregate). A full refresh
-re-downloads every slice; an incremental one re-downloads from (latest stored
-period − ``lookback_months``) so revisions of recent months are picked up and
-replaces exactly those rows. Raw JSON-stat payloads are archived gzipped.
+One table per dataset, keyed so an incremental refresh deletes exactly the rows a
+slice re-downloads (one geo + one subset, optionally from a period cutoff) and
+bulk-copies the new ones. A full refresh re-downloads every slice; an incremental
+one re-downloads from (latest stored period − ``lookback_months``) so revisions of
+recent months are picked up. Raw JSON-stat payloads are archived gzipped.
 """
 
-import asyncio
 import json
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 import polars as pl
 
-from .calendar import ReleaseEvent
 from .config import AppConfig
+from .db import Database
 from .eurostat import EurostatClient, JsonStatDataset
-from .store import ALL_TABLES, HICP_TABLES, WEB_HEADLINE_UNITS, Store
 
 logger = logging.getLogger(__name__)
 
 GROUPS: dict[str, tuple[str, ...]] = {
-    "hicp": HICP_TABLES,
+    "hicp": ("hicp_latest", "hicp_weights"),
     "ppi": ("ppi",),
     "import_prices": ("import_prices",),
-    "all": ALL_TABLES,
 }
+ALL_TABLES = ("hicp_latest", "hicp_weights", "ppi", "import_prices")
+GROUPS["all"] = ALL_TABLES
 HICP_GROUP_FOR_KIND = {
     "hicp_flash": "hicp",
     "hicp_final": "hicp",
     "ppi": "ppi",
     "import_prices": "import_prices",
 }
-DIVISIONS = [f"CP{ i:02d}" for i in range(1, 13)]
-HEADLINE_BASE = ["TOTAL", *DIVISIONS]
 RENAME_HICP = {"coicop18": "item", "time": "period"}
-# Legacy first-published dataset (1997-2025): analytical aggregates that exist there.
-LEGACY_AGGREGATES = [
-    "GD",
-    "FOOD",
-    "FOOD_P",
-    "FOOD_P_X_ALC_TBC",
-    "FOOD_NP",
-    "FOOD_S",
-    "IGD",
-    "IGD_NNRG",
-    "IGD_NNRG_D",
-    "IGD_NNRG_SD",
-    "IGD_NNRG_ND",
-    "NRG",
-    "ELC_GAS",
-    "FUEL",
-    "SERV",
-    "SERV_COM",
-    "SERV_HOUS",
-    "SERV_MSC",
-    "SERV_REC",
-    "SERV_REC_X_HOA",
-    "SERV_REC_HOA",
-    "SERV_TRA",
-    "NRG_FOOD_NP",
-    "NRG_FOOD_S",
-    "EDUC_HLTH_SPR",
-    "FROOPP",
-    "TOT_X_FOOD_S",
-    "TOT_X_ALC_TBC",
-    "TOT_X_TBC",
-    "TOT_X_NRG",
-    "TOT_X_NRG_FOOD",
-    "TOT_X_NRG_FOOD_NP",
-    "TOT_X_NRG_FOOD_S",
-    "TOT_X_FUEL",
-    "TOT_X_HOUS",
-    "TOT_X_EDUC_HLTH_SPR",
-    "TOT_X_FROOPP",
-    "AP",
-    "AP_NRG",
-    "APF",
-    "APM",
-    "TOT_X_AP",
-    "TOT_X_APF",
-    "TOT_X_APM",
-]
-# Code recodes between the legacy and the ECOICOP ver.2 classifications.
-LEGACY_RECODES = {"item": {"CP00": "TOTAL"}}
-# Aggregates whose "children" are not derivable from the code prefix.
-AGGREGATE_CHILDREN = {
-    "FOOD": ["FOOD_NP", "FOOD_P"],
-    "NRG": ["ELC_GAS", "FUEL"],
-    "TOTAL": DIVISIONS,
-}
+RENAME_WEIGHTS = {"coicop18": "item", "time": "year"}
+RENAME_PPI = {"nace_r2": "nace", "indic_bt": "indic", "time": "period"}
+RENAME_IMPORT = {"cpa2_1": "cpa", "indic_bt": "indic", "time": "period"}
 
 
 @dataclass
@@ -127,16 +74,8 @@ class SliceSpec:
     period_col: str
     value_col: str
     archive_key: str
-    # Rows of the partition that this slice replaces (constant column values).
+    # Rows this slice replaces (constant column values, e.g. unit / market).
     subset: dict[str, str] = field(default_factory=dict)
-    # Frozen slices (legacy datasets) are always downloaded in full and replace only
-    # rows with period <= max_period within the subset.
-    max_period: str | None = None
-    recodes: dict[str, dict[str, str]] = field(default_factory=dict)
-
-    @property
-    def frozen(self) -> bool:
-        return self.max_period is not None
 
     def split_by_unit(self) -> list["SliceSpec"]:
         """Fallback after an HTTP 413: one sub-slice per unit, each replacing its own rows."""
@@ -157,12 +96,13 @@ class SliceSpec:
 
 
 class Ingestor:
-    def __init__(self, cfg: AppConfig, client: EurostatClient, store: Store) -> None:
+    def __init__(self, cfg: AppConfig, client: EurostatClient, db: Database, data_dir: Path) -> None:
         self._cfg = cfg
         self._client = client
-        self._store = store
+        self._db = db
+        self._data_dir = Path(data_dir)
         self._labels: dict[str, dict[str, str]] = defaultdict(dict)
-        self._load_labels()
+        self._labels_loaded = False
         self._geos: dict[str, list[str]] = {}
 
     # --- Scope discovery ------------------------------------------------------------
@@ -186,13 +126,8 @@ class Ingestor:
             return sorted(set(data.categories.get("geo", [])) - excluded)
 
         result: dict[str, list[str]] = {}
-        result["hicp_latest"] = result["hicp_first_release"] = await geos_of(
-            "prc_hicp_minr", coicop18="TOTAL", unit="RCH_A"
-        )
+        result["hicp_latest"] = await geos_of("prc_hicp_minr", coicop18="TOTAL", unit="RCH_A")
         result["hicp_weights"] = await geos_of("prc_hicp_iw", coicop18="TOTAL", statinfo="IW")
-        result["hicp_contributions"] = await geos_of(
-            "prc_hicp_ctr", coicop18="TOTAL", unit="PC_PNT"
-        )
         ppi_geos: set[str] = set()
         for market in scope.ppi_markets:
             ppi_geos |= set(
@@ -200,7 +135,7 @@ class Ingestor:
                     market.flow,
                     nace_r2="B-D",
                     s_adj="NSA",
-                    indic_bt=market.indicator,
+                    indic_bt=market.indicators[0],
                     unit="PCH_SM",
                 )
             )
@@ -209,12 +144,12 @@ class Ingestor:
             scope.import_flow, cpa2_1="CPA_B-D", s_adj="NSA", indic_bt="PRC_IMP", unit="PCH_SM"
         )
         self._geos = result
-        (self._store.root / "scope.json").write_text(json.dumps(result, indent=1))
+        (self._data_dir / "scope.json").write_text(json.dumps(result, indent=1))
         return result
 
     def load_geos(self) -> dict[str, list[str]]:
         if not self._geos:
-            path = self._store.root / "scope.json"
+            path = self._data_dir / "scope.json"
             self._geos = json.loads(path.read_text()) if path.exists() else {}
         return self._geos
 
@@ -239,71 +174,17 @@ class Ingestor:
                 )
                 for unit in scope.hicp_units
             ]
-        if table == "hicp_first_release":
-            scope = self._cfg.scope
-            specs = [
-                SliceSpec(
-                    table,
-                    "prc_hicp_fpd",
-                    {"geo": geo, "unit": unit},
-                    RENAME_HICP,
-                    ("freq",),
-                    {},
-                    "period",
-                    "value",
-                    f"{geo}_{unit}",
-                    {"unit": unit},
-                )
-                for unit in scope.first_release_units
-            ]
-            # Flash history 2017-2025 comes from the legacy first-published dataset (CP00 = TOTAL).
-            specs.append(
-                SliceSpec(
-                    table,
-                    "prc_hicp_fp",
-                    {
-                        "geo": geo,
-                        "coicop": ["CP00", *DIVISIONS, *LEGACY_AGGREGATES],
-                        "unit": scope.legacy_flash_units,
-                        "release": "FLS",
-                    },
-                    {"coicop": "item", "time": "period"},
-                    ("freq",),
-                    {},
-                    "period",
-                    "value",
-                    f"{geo}_legacy_flash",
-                    {"release": "FLS"},
-                    scope.legacy_flash_max_period,
-                    LEGACY_RECODES,
-                )
-            )
-            return specs
         if table == "hicp_weights":
             return [
                 SliceSpec(
                     table,
                     "prc_hicp_iw",
                     {"geo": geo, "statinfo": "IW"},
-                    {"coicop18": "item", "time": "year"},
+                    RENAME_WEIGHTS,
                     ("freq", "statinfo"),
                     {},
                     "year",
                     "weight",
-                    geo,
-                )
-            ]
-        if table == "hicp_contributions":
-            return [
-                SliceSpec(
-                    table,
-                    "prc_hicp_ctr",
-                    {"geo": geo, "unit": "PC_PNT"},
-                    RENAME_HICP,
-                    ("freq", "unit"),
-                    {},
-                    "period",
-                    "contribution",
                     geo,
                 )
             ]
@@ -314,13 +195,13 @@ class Ingestor:
                     m.flow,
                     {
                         "geo": geo,
-                        "indic_bt": m.indicator,
+                        "indic_bt": m.indicators,
                         "s_adj": "NSA",
                         "nace_r2": scope.ppi_nace,
                         "unit": scope.ppi_units,
                     },
-                    {"nace_r2": "nace", "time": "period"},
-                    ("freq", "indic_bt", "s_adj"),
+                    RENAME_PPI,
+                    ("freq", "s_adj"),
                     {"market": m.name},
                     "period",
                     "value",
@@ -341,7 +222,7 @@ class Ingestor:
                         "cpa2_1": scope.import_cpa,
                         "unit": scope.import_units,
                     },
-                    {"cpa2_1": "cpa", "indic_bt": "indic", "time": "period"},
+                    RENAME_IMPORT,
                     ("freq", "s_adj"),
                     {},
                     "period",
@@ -358,23 +239,11 @@ class Ingestor:
             "unit": "RCH_A",
             "sinceTimePeriod": "2020-01",
         },
-        "prc_hicp_fpd": {
-            "geo": "EA",
-            "coicop18": "TOTAL",
-            "unit": "RCH_A",
-            "sinceTimePeriod": "2020-01",
-        },
         "prc_hicp_iw": {
             "geo": "EA",
             "coicop18": "TOTAL",
             "statinfo": "IW",
             "sinceTimePeriod": "2020",
-        },
-        "prc_hicp_ctr": {
-            "geo": "EA",
-            "coicop18": "TOTAL",
-            "unit": "PC_PNT",
-            "sinceTimePeriod": "2020-01",
         },
     }
 
@@ -403,7 +272,7 @@ class Ingestor:
                     "geo": "EA20",
                     "nace_r2": "B-D",
                     "s_adj": "NSA",
-                    "indic_bt": market.indicator,
+                    "indic_bt": market.indicators[0],
                     "unit": "PCH_SM",
                     "sinceTimePeriod": "2020-01",
                 }
@@ -427,7 +296,7 @@ class Ingestor:
         for flow, updated in (await self.updated_stamps(group)).items():
             if updated is None:
                 continue
-            known = await self._store.get_stamp(flow)
+            known = await self._db.get_stamp(flow)
             if known is None or updated > known:
                 stale.append(flow)
         return stale
@@ -466,51 +335,31 @@ class Ingestor:
                     except Exception as error:  # noqa: BLE001 — log and keep going
                         logger.exception("slice failed: %s/%s", spec.flow, geo)
                         report.errors.append(f"{spec.table}/{geo}: {error}")
-        await self._persist_labels()
+        await self.persist_labels()
         stamps = await self.updated_stamps(group)
         for flow, updated in stamps.items():
             if updated is not None:
-                await self._store.set_stamp(flow, updated)
+                await self._db.set_stamp(flow, updated)
                 report.updated[flow] = updated.isoformat()
         return report.finish()
 
     async def _ingest_slice(self, spec: SliceSpec, *, full: bool, report: IngestReport) -> int:
         geo = spec.filters["geo"]
         filters = dict(spec.filters)
-        partition = self._store.read_partition(spec.table, geo)
-        same = partition
-        others = None
-        if (
-            partition is not None
-            and spec.subset
-            and all(c in partition.columns for c in spec.subset)
-        ):
-            cond = None
-            for column, value in spec.subset.items():
-                term = pl.col(column) == value
-                cond = term if cond is None else cond & term
-            if spec.max_period:
-                cond = cond & (pl.col(spec.period_col) <= spec.max_period)
-            same = partition.filter(cond)
-            others = partition.filter(~cond)
         # Incremental: re-download from (latest stored period − lookback) and replace those rows.
-        # Frozen slices (legacy datasets) are always downloaded in full.
         cutoff: str | None = None
-        if (
-            not full
-            and not spec.frozen
-            and same is not None
-            and same.height
-            and spec.period_col == "period"
-        ):
-            latest = same[spec.period_col].max()
-            cutoff = pl.select(
-                pl.lit(latest)
-                .str.to_date("%Y-%m")
-                .dt.offset_by(f"-{self._cfg.ingest.lookback_months}mo")
-                .dt.strftime("%Y-%m")
-            ).item()
-            filters["sinceTimePeriod"] = cutoff
+        if not full and spec.period_col == "period":
+            latest = await self._db.latest_period(spec.table, geo, spec.subset)
+            if latest:
+                cutoff = (
+                    pl.select(
+                        pl.lit(latest)
+                        .str.to_date("%Y-%m")
+                        .dt.offset_by(f"-{self._cfg.ingest.lookback_months}mo")
+                        .dt.strftime("%Y-%m")
+                    ).item()
+                )
+                filters["sinceTimePeriod"] = cutoff
         raw_sink = (
             (lambda payload, s=spec: self._archive(s, payload))
             if self._cfg.ingest.archive_raw
@@ -523,35 +372,20 @@ class Ingestor:
             frame = frame.rename({"value": spec.value_col})
         for column, value in spec.extra.items():
             frame = frame.with_columns(pl.lit(value).alias(column))
-        for column, mapping in spec.recodes.items():
-            if column in frame.columns:
-                frame = frame.with_columns(pl.col(column).replace(mapping))
-        if spec.max_period:
-            frame = frame.filter(pl.col(spec.period_col) <= spec.max_period)
         frame = self._harmonize(frame, spec)
 
         if frame.height == 0:
-            # Nothing published for this slice. Full refresh: the subset disappears (keep the
-            # other subsets). Incremental: never wipe data because of one empty answer.
+            # Nothing published for this slice. Full refresh: the subset disappears (the
+            # delete in replace_subset still runs). Incremental: never wipe data because
+            # of one empty answer — do nothing.
             if full:
-                if others is not None and others.height:
-                    self._store.write_partition(spec.table, geo, others)
-                else:
-                    self._store.drop_partition(spec.table, geo)
+                await self._db.replace_subset(spec.table, geo, spec.subset, frame)
             logger.info("%s %s: empty slice (%s)", spec.table, geo, "full" if full else "kept")
             return 0
 
-        # Rows to preserve from the existing partition: the rows outside the subset (other
-        # units / markets / periods), and — on an incremental run — everything older than
-        # the re-downloaded window.
-        keep = None
-        if not full and not spec.frozen and same is not None and same.height:
-            keep = same.filter(pl.col(spec.period_col) < cutoff) if cutoff else None
-        parts = [p for p in (others, keep, frame) if p is not None and p.height]
-        result = parts[0] if len(parts) == 1 else pl.concat(parts, how="vertical_relaxed")
-        self._store.write_partition(spec.table, geo, result)
+        await self._db.replace_subset(spec.table, geo, spec.subset, frame, cutoff=cutoff)
         logger.info(
-            "%s %s: %d rows (cutoff=%s)", spec.table, spec.archive_key, result.height, cutoff
+            "%s %s: %d rows (cutoff=%s)", spec.table, spec.archive_key, frame.height, cutoff
         )
         return frame.height
 
@@ -560,18 +394,7 @@ class Ingestor:
             return frame
         casts = {
             c: pl.String
-            for c in (
-                "unit",
-                "item",
-                "geo",
-                "release",
-                "nace",
-                "cpa",
-                "indic",
-                "market",
-                "flag",
-                "period",
-            )
+            for c in ("unit", "item", "geo", "nace", "cpa", "indic", "market", "flag", "period")
             if c in frame.columns
         }
         frame = frame.with_columns([pl.col(c).cast(t) for c, t in casts.items()])
@@ -587,10 +410,9 @@ class Ingestor:
                 "unit",
                 "market",
                 "item",
-                "release",
+                "indic",
                 "nace",
                 "cpa",
-                "indic",
                 "geo",
                 "period",
                 "year",
@@ -602,7 +424,7 @@ class Ingestor:
         return frame.select(order)
 
     def _archive(self, spec: SliceSpec, payload: bytes) -> None:
-        self._store.archive_raw(spec.flow, spec.archive_key, payload)
+        self._db.archive_raw(spec.flow, spec.archive_key, payload)
 
     # --- Labels --------------------------------------------------------------------------
 
@@ -613,183 +435,16 @@ class Ingestor:
             for code in codes:
                 self._labels["coicop18" if dim == "coicop" else dim].setdefault(code, code)
 
-    def _load_labels(self) -> None:
-        path = self._store.root / "labels.json"
-        if path.exists():
-            self._labels = defaultdict(dict, json.loads(path.read_text()))
+    async def _ensure_labels(self) -> None:
+        if not self._labels_loaded:
+            self._labels = defaultdict(dict, await self._db.read_labels())
+            self._labels_loaded = True
 
-    async def _persist_labels(self) -> None:
-        await asyncio.to_thread(
-            lambda: (self._store.root / "labels.json").write_text(
-                json.dumps(self._labels, ensure_ascii=False, indent=1)
-            )
-        )
+    async def persist_labels(self) -> None:
+        await self._ensure_labels()
+        await self._db.write_labels(dict(self._labels))
 
     @property
-    def labels(self) -> dict[str, dict[str, str]]:
-        return self._labels
-
-    # --- Web bundle -------------------------------------------------------------------------
-
-    def headline_items(self) -> list[str]:
-        """TOTAL, the 12 divisions, the flash aggregates and every analytical aggregate."""
-        base = set(HEADLINE_BASE)
-        try:
-            ea = self._store.read_partition("hicp_latest", "EA")
-            if ea is not None and ea.height:
-                latest = ea.filter(pl.col("unit") == "RCH_A")["period"].max()
-                aggregates = ea.filter(
-                    pl.col("unit") == "RCH_A",
-                    pl.col("period") == latest,
-                    ~pl.col("item").str.starts_with("CP"),
-                )["item"].to_list()
-                base |= set(aggregates)
-        except Exception:  # noqa: BLE001 — no partition yet
-            pass
-        try:
-            flash = (
-                self._store.scan_table("hicp_first_release")
-                .filter(pl.col("release") == "FLS", pl.col("geo") == "EA")
-                .select("item")
-                .unique()
-                .collect()["item"]
-                .to_list()
-            )
-        except Exception:  # noqa: BLE001 — no partition yet
-            flash = []
-        return sorted(base | set(flash))
-
-    async def build_web_bundle(self, releases: list[ReleaseEvent]) -> dict[str, Any]:
-        """Materialise the browser bundle from the server tables and write manifest.json."""
-        items = self.headline_items()
-        files: dict[str, Any] = {}
-        tables_meta: dict[str, Any] = {}
-        for name, table, extra_filter in (
-            ("headline_latest", "hicp_latest", pl.col("unit").is_in(WEB_HEADLINE_UNITS)),
-            (
-                "headline_first_release",
-                "hicp_first_release",
-                pl.col("unit").is_in(WEB_HEADLINE_UNITS),
-            ),
-            ("weights", "hicp_weights", pl.lit(True)),
-        ):
-            frame = (
-                self._store.scan_table(table)
-                .filter(pl.col("item").is_in(items), extra_filter)
-                .collect(engine="streaming")
-            )
-            files[name] = self._store.write_web_file(f"{name}.parquet", _parquet_bytes(frame))
-            tables_meta[name] = {"rows": frame.height}
-        contrib = self._store.read_table("hicp_contributions")
-        files["contributions"] = self._store.write_web_file(
-            "contributions.parquet", _parquet_bytes(contrib)
-        )
-        tables_meta["contributions"] = {"rows": contrib.height}
-
-        label_sets = {
-            "geo": self._labels.get("geo", {}),
-            "item": self._labels.get("coicop18", {}),
-            "unit": {
-                **self._labels.get("unit", {}),
-                "RCH_A": "Annual rate of change (y/y, %)",
-                "RCH_M": "Monthly rate of change (m/m, %)",
-                "PC_PNT": "Percentage point",
-                "PCH_SM": "Annual rate of change (y/y, %)",
-                "PCH_PRE": "Monthly rate of change (m/m, %)",
-                "I15": "Index, 2015=100",
-                "I21": "Index, 2021=100",
-                "I25": "Index, 2025=100",
-            },
-            "nace": self._labels.get("nace_r2", {}),
-            "cpa": self._labels.get("cpa2_1", {}),
-            "release": {
-                "FLS": "Flash estimate (first release)",
-                "FIN": "Final (first publication)",
-                **{f"SA{y}": f"Statistical annex {y}" for y in range(2012, 2033)},
-            },
-        }
-        files["labels"] = self._store.write_web_json("labels.json", label_sets)
-
-        today = datetime.now(UTC).date()
-        window = [
-            e
-            for e in releases
-            if today - timedelta(days=120) <= e.day <= today + timedelta(days=400)
-        ]
-        files["releases"] = self._store.write_web_json(
-            "releases.json",
-            [
-                {"day": e.day.isoformat(), "kind": e.kind, "title": e.title, "at": e.at.isoformat()}
-                for e in window
-            ],
-        )
-
-        latest = self._latest_periods()
-        stamps = {
-            k: v.isoformat() for k, v in (await self.updated_stamps()).items() if v is not None
-        }
-        for table in ALL_TABLES:
-            tables_meta[table] = await asyncio.to_thread(
-                self._store.table_summary, table, "year" if table == "hicp_weights" else "period"
-            )
-        meta = {
-            "generated_at": datetime.now(UTC).isoformat(),
-            "latest_periods": latest,
-            "dataset_updated": stamps,
-            "tables": tables_meta,
-            "headline_items": items,
-            "next_releases": [
-                {"day": e.day.isoformat(), "kind": e.kind, "title": e.title}
-                for e in window
-                if e.day >= today
-            ][:12],
-            "geo_excluded": self._cfg.scope.exclude_geos,
-        }
-        files["meta"] = self._store.write_web_json("meta.json", meta)
-        manifest = {"generated_at": meta["generated_at"], "files": files}
-        self._store.write_manifest(manifest)
-        return manifest
-
-    def _latest_periods(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        try:
-            row = (
-                self._store.scan_table("hicp_latest")
-                .filter(pl.col("item") == "TOTAL", pl.col("unit") == "RCH_A", pl.col("geo") == "EA")
-                .select(
-                    pl.col("period").max().alias("latest"),
-                    pl.col("period").filter(pl.col("flag") != "e").max().alias("latest_final"),
-                )
-                .collect()
-                .to_dicts()[0]
-            )
-            out["hicp"] = {"latest": row["latest"], "latest_final": row["latest_final"]}
-        except Exception:  # noqa: BLE001
-            out["hicp"] = None
-        for table, col, code in (("ppi", "nace", "B-D"), ("import_prices", "cpa", "CPA_B-D")):
-            try:
-                geos = self._store.partition_geos(table)
-                out[table] = (
-                    self._store.scan_table(table)
-                    .filter(
-                        pl.col(col) == code,
-                        pl.col("unit") == "PCH_SM",
-                        pl.col("geo").is_in(["EA21", "EA20", "EU27_2020"]),
-                    )
-                    .select(pl.col("period").max().alias("latest"))
-                    .collect()
-                    .to_dicts()[0]["latest"]
-                    if geos
-                    else None
-                )
-            except Exception:  # noqa: BLE001
-                out[table] = None
-        return out
-
-
-def _parquet_bytes(frame: pl.DataFrame) -> bytes:
-    import io
-
-    buffer = io.BytesIO()
-    frame.write_parquet(buffer, compression="zstd", statistics=True)
-    return buffer.getvalue()
+    async def labels(self) -> dict[str, dict[str, str]]:
+        await self._ensure_labels()
+        return dict(self._labels)

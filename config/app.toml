@@ -3,14 +3,14 @@
 [server]
 host = "0.0.0.0"
 port = 8000
-# Where the SPA and data bundle are served from (relative to the working dir).
+# Where the SPA is served from (relative to the working dir); data_dir holds the raw archive.
 web_dir = "web"
 data_dir = "data"
 
 [eurostat]
 base_url = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
 calendar_ics_url = "https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=0&category=1"
-user_agent = "chat-inflation/0.1 (Eurostat mirror; contact via GitHub issues)"
+user_agent = "chat-inflation/0.2 (Eurostat mirror; contact via GitHub issues)"
 timeout_s = 180
 # Pause between slice downloads (seconds) — be polite with the public API.
 pause_s = 0.5
@@ -36,7 +36,6 @@ kind = "import_prices"
 [scope]
 exclude_geos = ["UK", "US"]
 hicp_units = ["RCH_A", "RCH_M", "I15", "I25"]
-first_release_units = ["RCH_A", "RCH_M", "I15", "I25"]
 ppi_units = ["PCH_SM", "PCH_PRE", "I15", "I21"]
 import_units = ["PCH_SM", "PCH_PRE", "I15", "I21"]
 import_flow = "sts_inpi_m"
@@ -51,15 +50,20 @@ ppi_nace = [
     "D", "D35", "E36",
     "MIG_ING", "MIG_CAG", "MIG_DCOG", "MIG_NDCOG", "MIG_NRG", "MIG_COG",
 ]
-# PPI by market: total market (sts_inpp_m) and domestic market (sts_inppd_m).
+# PPI by market: total (sts_inpp_m), domestic (sts_inppd_m) and non-domestic (sts_inppnd_m,
+# with PRC_PRR_NDOM = total exports, _EU / _NEU = euro-area / non-euro-area destinations).
 [[scope.ppi_markets]]
 name = "total"
 flow = "sts_inpp_m"
-indicator = "PRC_PRR"
+indicators = ["PRC_PRR"]
 [[scope.ppi_markets]]
 name = "domestic"
 flow = "sts_inppd_m"
-indicator = "PRC_PRR_DOM"
+indicators = ["PRC_PRR_DOM"]
+[[scope.ppi_markets]]
+name = "non_domestic"
+flow = "sts_inppnd_m"
+indicators = ["PRC_PRR_NDOM", "PRC_PRR_NDOM_EU", "PRC_PRR_NDOM_NEU"]
 
 [ingest]
 # Incremental refreshes re-download from (latest stored period − this many months) to catch revisions.
@@ -78,10 +82,15 @@ archive_raw = true
 max_rows = 5000
 timeout_s = 30
 
+[agent]
+max_steps = 8
+steer_after_steps = 5
+max_rows_per_view = 500
+# Rate limits for /api/agent (each request runs several model calls).
+per_ip_per_minute = 6
+global_per_minute = 30
+
 [llm]
 max_tokens = 6000
 temperature = 0.2
-# Provider limit is 100 calls/min on the key; keep a margin and a per-IP cap.
-global_per_minute = 90
-per_ip_per_minute = 20
 max_history_messages = 24

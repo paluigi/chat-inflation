@@ -1,7 +1,7 @@
 [project]
 name = "chat-inflation"
-version = "0.1.0"
-description = "Calendar-driven Eurostat price-statistics mirror (HICP flash/final, PPI, import prices) with a browser-side SQL chat assistant"
+version = "0.2.0"
+description = "Calendar-driven Eurostat price-statistics mirror (HICP, PPI, import prices) in PostgreSQL with a chat assistant; tables, charts and Excel export in the browser"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
@@ -15,7 +15,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "apscheduler>=3.11",
     "icalendar>=6.1",
-    "duckdb>=1.1",
+    "psycopg[binary,pool]>=3.2",
     "sqlglot>=26.0",
 ]
 
@@ -45,11 +45,11 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.black]
-line-length = 100
+line-length = 120

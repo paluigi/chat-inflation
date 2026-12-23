@@ -1,9 +1,9 @@
 """Configuration: secrets from ``.env`` (pydantic-settings) + behaviour from ``config/app.toml``.
 
 Two layers, deliberately separate: ``.env`` holds anything that must not be committed
-(LLM endpoint credentials); the TOML file holds behaviour (schedule, scope, limits) and
-is version-controlled. ``AppConfig.from_dict`` accepts exactly what ``tomllib.load``
-produces so tests can build configs programmatically.
+(LLM endpoint credentials, the PostgreSQL DSN/password); the TOML file holds behaviour
+(schedule, scope, limits) and is version-controlled. ``AppConfig.from_dict`` accepts
+exactly what ``tomllib.load`` produces so tests can build configs programmatically.
 """
 
 import tomllib
@@ -19,13 +19,14 @@ ReleaseKind = Literal["hicp_flash", "hicp_final", "ppi", "import_prices"]
 
 
 class Secrets(BaseSettings):
-    """LLM provider credentials — the only values that come from the environment."""
+    """Credentials that come only from the environment / .env (never committed)."""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     llm_base_url: str
     llm_api_key: SecretStr
     llm_model: str
+    database_url: SecretStr
 
 
 class ServerConfig(BaseModel):
@@ -55,16 +56,12 @@ class CalendarEventRule(BaseModel):
 class PpiMarket(BaseModel):
     name: str
     flow: str
-    indicator: str
+    indicators: list[str]
 
 
 class ScopeConfig(BaseModel):
     exclude_geos: list[str] = Field(default_factory=list)
     hicp_units: list[str]
-    first_release_units: list[str]
-    # Flash estimates before 2026 live only in the legacy "first published" dataset (frozen).
-    legacy_flash_units: list[str] = Field(default_factory=lambda: ["RCH_A", "RCH_M"])
-    legacy_flash_max_period: str = "2025-12"
     ppi_units: list[str]
     import_units: list[str]
     import_flow: str = "sts_inpi_m"
@@ -91,11 +88,17 @@ class QueryConfig(BaseModel):
     timeout_s: float = 30.0
 
 
+class AgentConfig(BaseModel):
+    max_steps: int = 8
+    steer_after_steps: int = 5
+    max_rows_per_view: int = 500
+    per_ip_per_minute: int = 6
+    global_per_minute: int = 30
+
+
 class LLMConfig(BaseModel):
     max_tokens: int = 6000
     temperature: float = 0.2
-    global_per_minute: int = 90
-    per_ip_per_minute: int = 20
     max_history_messages: int = 24
 
 
@@ -106,6 +109,7 @@ class AppConfig(BaseModel):
     scope: ScopeConfig
     ingest: IngestConfig = Field(default_factory=IngestConfig)
     query: QueryConfig = Field(default_factory=QueryConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
 
     @classmethod

@@ -20,18 +20,23 @@ def _setup_logging(verbose: bool) -> None:
 
 async def _ingest(args: argparse.Namespace) -> int:
     from .calendar import ReleaseCalendar
+    from .config import Secrets
+    from .db import Database
     from .eurostat import EurostatClient
     from .ingest import Ingestor
     from .scheduler import Scheduler
-    from .store import Store
 
     cfg = load_config(args.config)
-    store = Store(cfg.server.data_dir)
+    secrets = Secrets()
+    db = Database(
+        secrets.database_url.get_secret_value(), archive_dir=cfg.server.data_dir / "raw"
+    )
     calendar = ReleaseCalendar(cfg)
-    ingestor = Ingestor(cfg, EurostatClient(cfg.eurostat), store)
-    scheduler = Scheduler(cfg, ingestor, store, calendar)
+    ingestor = Ingestor(cfg, EurostatClient(cfg.eurostat), db, cfg.server.data_dir)
+    scheduler = Scheduler(cfg, ingestor, db, calendar)
+    await db.open()
     try:
-        if args.calendar or not (store.root / "scope.json").exists():
+        if args.calendar or not (cfg.server.data_dir / "scope.json").exists():
             await scheduler.refresh_calendar()
         tables = tuple(args.tables.split(",")) if args.tables else None
         report = await ingestor.ingest(args.group, full=not args.incremental, only_tables=tables)
@@ -53,40 +58,33 @@ async def _ingest(args: argparse.Namespace) -> int:
                 indent=1,
             )
         )
-        if not args.no_bundle:
-            manifest = await scheduler.rebuild_bundle()
-            print("bundle:", {k: v["file"] for k, v in manifest["files"].items()})
         return 0 if report.ok else 1
     finally:
         await calendar.aclose()
+        await db.close()
 
 
-async def _status(args: argparse.Namespace) -> int:
-    from .store import Store
+async def _status() -> int:
+    from .config import Secrets
+    from .db import Database
 
-    cfg = load_config(args.config)
-    store = Store(cfg.server.data_dir)
-    manifest_path = store.web_dir / "manifest.json"
-    out: dict = {
-        "partitions": {
-            t: len(store.partition_geos(t))
-            for t in (
-                "hicp_latest",
-                "hicp_first_release",
-                "hicp_weights",
-                "hicp_contributions",
-                "ppi",
-                "import_prices",
-            )
+    secrets = Secrets()
+    db = Database(secrets.database_url.get_secret_value())
+    await db.open()
+    try:
+        out = {
+            "tables": {
+                t: await db.table_summary(t, "year" if t == "hicp_weights" else "period")
+                for t in ("hicp_latest", "hicp_weights", "ppi", "import_prices")
+            },
+            "latest_periods": await db.latest_periods(),
+            "dataset_updated": await db.stamps(),
+            "runs": await db.recent_runs(5),
         }
-    }
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text())
-        meta_file = manifest["files"]["meta"]["file"]
-        out["meta"] = json.loads((store.web_dir / meta_file).read_text())
-    out["runs"] = await store.recent_runs(5)
-    print(json.dumps(out, indent=1))
-    return 0
+        print(json.dumps(out, indent=1))
+        return 0
+    finally:
+        await db.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,7 +105,6 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument(
         "--calendar", action="store_true", help="refresh the release calendar first"
     )
-    ingest.add_argument("--no-bundle", action="store_true")
     sub.add_parser("status", help="show mirror status")
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
@@ -128,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "ingest":
         return asyncio.run(_ingest(args))
-    return asyncio.run(_status(args))
+    return asyncio.run(_status())
 
 
 if __name__ == "__main__":

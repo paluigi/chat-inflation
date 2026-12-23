@@ -1,20 +1,46 @@
 services:
+  db:
+    image: postgres:17-alpine
+    container_name: chat-inflation-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: chat_inflation
+    volumes:
+      - db-data:/var/lib/postgresql/data # the mirror lives here
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat_inflation"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Host port only for the CLI / ad-hoc SQL; the app reaches the db over the compose network.
+    ports:
+      - "127.0.0.1:5432:5432"
+
   app:
     build: .
     image: chat-inflation:latest
     container_name: chat-inflation
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     # Run as the owner of the ./data bind mount (set UID/GID in .env or the shell; defaults to 1000).
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       HOME: /tmp
+      DATABASE_URL: postgresql://chat:${POSTGRES_PASSWORD}@db:5432/chat_inflation
       ADMIN_TOKEN: ${ADMIN_TOKEN:-} # optional: enables POST /api/admin/refresh
     env_file: .env # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL (never committed)
     ports:
       - "8095:8000" # behind NPM in production; change if the port is taken
     volumes:
-      - ./data:/app/data # Eurostat mirror (parquet partitions, raw archive, SQLite state, web bundle)
+      - ./data:/app/data # raw Eurostat response archive (queryable data lives in the db)
     logging:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  db-data:

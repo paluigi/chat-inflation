@@ -11,51 +11,47 @@ from apscheduler.triggers.date import DateTrigger
 
 from .calendar import ReleaseCalendar, ReleaseEvent
 from .config import AppConfig
+from .db import Database
 from .ingest import HICP_GROUP_FOR_KIND, Ingestor
-from .store import Store
 
 logger = logging.getLogger(__name__)
 
 
-async def _run_logged(store: Store, mode: str, group: str, coro) -> Any:
-    run_id = await store.start_run(mode, group)
+async def _run_logged(db: Database, mode: str, group: str, coro) -> Any:
+    run_id = await db.start_run(mode, group)
     try:
         result = await coro()
     except Exception as error:  # noqa: BLE001 — the loop must survive any job failure
         logger.exception("%s %s failed", mode, group)
-        await store.finish_run(run_id, "error", 0, str(error))
+        await db.finish_run(run_id, "error", 0, str(error))
         return None
     rows = getattr(result, "rows", 0)
     message = "" if not hasattr(result, "errors") else "; ".join(result.errors[:5])
-    await store.finish_run(run_id, "ok" if not message else "partial", rows, message)
+    await db.finish_run(run_id, "ok" if not message else "partial", rows, message)
     return result
 
 
 class Scheduler:
-    def __init__(
-        self, cfg: AppConfig, ingestor: Ingestor, store: Store, calendar: ReleaseCalendar
-    ) -> None:
+    def __init__(self, cfg: AppConfig, ingestor: Ingestor, db: Database, calendar: ReleaseCalendar) -> None:
         self._cfg = cfg
         self._ing = ingestor
-        self._store = store
+        self._db = db
         self._calendar = calendar
         self._scheduler = AsyncIOScheduler(timezone="UTC")
-        self._on_bundle: Any = None  # async callback(manifest) after each rebuild
+        self._on_refresh: Any = None  # async callback after each successful ingest
 
-    def on_bundle(self, callback) -> None:
-        self._on_bundle = callback
+    def on_refresh(self, callback) -> None:
+        self._on_refresh = callback
 
-    async def rebuild_bundle(self) -> None:
-        manifest = await self._ing.build_web_bundle(await self._store.releases())
-        if self._on_bundle:
-            await self._on_bundle(manifest)
-        return manifest
+    async def _notify(self) -> None:
+        if self._on_refresh:
+            await self._on_refresh()
 
     # --- jobs ------------------------------------------------------------------------------
 
     async def refresh_calendar(self) -> list[ReleaseEvent]:
         events = await self._calendar.fetch()
-        await self._store.save_releases(events)
+        await self._db.save_releases(events)
         self.schedule_release_jobs(events)
         logger.info("calendar refreshed: %d events", len(events))
         return events
@@ -72,9 +68,9 @@ class Scheduler:
             if stale:
                 logger.info("release %s %s: fresh data in %s", event.kind, event.day, stale)
                 await _run_logged(
-                    self._store, "release", group, lambda: self._ing.ingest(group, full=False)
+                    self._db, "release", group, lambda: self._ing.ingest(group, full=False)
                 )
-                await self.rebuild_bundle()
+                await self._notify()
                 return
             await asyncio.sleep(ing_cfg.poll_interval_minutes * 60)
         logger.warning(
@@ -86,15 +82,15 @@ class Scheduler:
         groups = sorted({self._group_for_flow(flow) for flow in stale} - {None})
         for group in groups:
             await _run_logged(
-                self._store, "safety", group, lambda g=group: self._ing.ingest(g, full=False)
+                self._db, "safety", group, lambda g=group: self._ing.ingest(g, full=False)
             )
         if groups:
-            await self.rebuild_bundle()
+            await self._notify()
         return stale
 
     async def full_refresh(self) -> None:
-        await _run_logged(self._store, "full", "all", lambda: self._ing.ingest("all", full=True))
-        await self.rebuild_bundle()
+        await _run_logged(self._db, "full", "all", lambda: self._ing.ingest("all", full=True))
+        await self._notify()
 
     def _group_for_flow(self, flow: str) -> str | None:
         for group in ("hicp", "ppi", "import_prices"):
@@ -168,10 +164,11 @@ class Scheduler:
         logger.info("scheduler started")
 
     async def on_start(self) -> None:
-        """Boot: calendar → full refresh if the mirror is empty → bundle → release jobs."""
+        """Boot: calendar → full refresh if the mirror is empty → release jobs."""
         try:
             events = await self.refresh_calendar()
-            if not self._store.partition_geos("hicp_latest"):
+            summary = await self._db.table_summary("hicp_latest")
+            if not summary["rows"]:
                 await self.full_refresh()
             else:
                 await self.safety_check()
