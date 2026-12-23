@@ -20,13 +20,14 @@ FIXTURES = Path(__file__).parent / "fixtures"
 FLOWS = {
     "prc_hicp_minr": "prc_hicp_minr_ea.json",
     "prc_hicp_fpd": "prc_hicp_fpd_ea.json",
+    "prc_hicp_fp": "prc_hicp_fp_ea.json",
     "prc_hicp_iw": "prc_hicp_iw_ea.json",
     "prc_hicp_ctr": "prc_hicp_ctr_ea.json",
     "sts_inpp_m": "sts_inpp_m_ea20.json",
     "sts_inppd_m": "sts_inppd_m_ea20.json",
     "sts_inpi_m": "sts_inpi_m_ea20.json",
 }
-PER_UNIT = {"prc_hicp_minr", "prc_hicp_fpd"}
+PER_UNIT = {"prc_hicp_minr", "prc_hicp_fpd", "prc_hicp_fp"}
 
 
 def make(tmp_path: Path) -> tuple[Ingestor, Store]:
@@ -161,10 +162,17 @@ async def test_first_release_weights_and_contributions(mocked, tmp_path):
     report = await ing.ingest(
         "hicp", full=True, only_tables=("hicp_first_release", "hicp_weights", "hicp_contributions")
     )
-    assert report.ok
+    assert report.ok and report.slices == 7  # 4 units + 1 legacy flash, weights, contributions
     first = read(store, "hicp_first_release", "EA")
     assert first.columns == ["unit", "item", "release", "geo", "period", "value", "flag"]
     assert set(first["release"].to_list()) == {"FLS", "FIN"}
+    assert first.height == 20  # 8 FPD rows + 12 legacy flash rows
+    legacy = first.filter(
+        pl.col("period") == "2025-12", pl.col("item") == "TOTAL", pl.col("unit") == "RCH_A"
+    )
+    assert legacy["release"].to_list() == ["FLS"]  # CP00 → TOTAL recode
+    assert legacy["value"].to_list() == [2.0]
+    assert "CP00" not in set(first["item"].to_list())
     weights = read(store, "hicp_weights", "EA")
     assert weights.columns == ["item", "geo", "year", "weight", "flag"]
     assert weights["year"].dtype == pl.Int32 and weights["year"].max() == 2026
@@ -174,6 +182,10 @@ async def test_first_release_weights_and_contributions(mocked, tmp_path):
     # Incremental on annual weights still works (no window, full replacement).
     assert (await ing.ingest("hicp", full=False, only_tables=("hicp_weights",))).ok
     assert read(store, "hicp_weights", "EA").height == weights.height
+    # The frozen legacy slice is re-downloadable without a window and never duplicates rows.
+    await ing.ingest("hicp", full=False, only_tables=("hicp_first_release",))
+    assert read(store, "hicp_first_release", "EA").height == 20
+    assert all("sinceTimePeriod" not in c for c in slice_params(mocked["prc_hicp_fp"]))
 
 
 @pytest.mark.asyncio
@@ -281,6 +293,12 @@ async def test_discover_geos_and_stale_detection(mocked, tmp_path):
     assert geos["import_prices"] == ["EA20"]
     assert (store.root / "scope.json").exists()
     stale = set(await ing.stale_flows("hicp"))
-    assert stale == {"prc_hicp_ctr", "prc_hicp_fpd", "prc_hicp_iw", "prc_hicp_minr"}
+    assert stale == {
+        "prc_hicp_ctr",
+        "prc_hicp_fpd",
+        "prc_hicp_fp",
+        "prc_hicp_iw",
+        "prc_hicp_minr",
+    }
     await store.set_stamp("prc_hicp_minr", datetime.fromisoformat("2026-12-17T11:00:00+01:00"))
     assert "prc_hicp_minr" not in await ing.stale_flows("hicp")

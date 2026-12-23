@@ -62,6 +62,9 @@ class ScopeConfig(BaseModel):
     exclude_geos: list[str] = Field(default_factory=list)
     hicp_units: list[str]
     first_release_units: list[str]
+    # Flash estimates before 2026 live only in the legacy "first published" dataset (frozen).
+    legacy_flash_units: list[str] = Field(default_factory=lambda: ["RCH_A", "RCH_M"])
+    legacy_flash_max_period: str = "2025-12"
     ppi_units: list[str]
     import_units: list[str]
     import_flow: str = "sts_inpi_m"

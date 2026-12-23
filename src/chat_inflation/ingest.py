@@ -10,10 +10,11 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import polars as pl
 
 from .calendar import ReleaseEvent
@@ -38,6 +39,55 @@ HICP_GROUP_FOR_KIND = {
 DIVISIONS = [f"CP{ i:02d}" for i in range(1, 13)]
 HEADLINE_BASE = ["TOTAL", *DIVISIONS]
 RENAME_HICP = {"coicop18": "item", "time": "period"}
+# Legacy first-published dataset (1997-2025): analytical aggregates that exist there.
+LEGACY_AGGREGATES = [
+    "GD",
+    "FOOD",
+    "FOOD_P",
+    "FOOD_P_X_ALC_TBC",
+    "FOOD_NP",
+    "FOOD_S",
+    "IGD",
+    "IGD_NNRG",
+    "IGD_NNRG_D",
+    "IGD_NNRG_SD",
+    "IGD_NNRG_ND",
+    "NRG",
+    "ELC_GAS",
+    "FUEL",
+    "SERV",
+    "SERV_COM",
+    "SERV_HOUS",
+    "SERV_MSC",
+    "SERV_REC",
+    "SERV_REC_X_HOA",
+    "SERV_REC_HOA",
+    "SERV_TRA",
+    "NRG_FOOD_NP",
+    "NRG_FOOD_S",
+    "EDUC_HLTH_SPR",
+    "FROOPP",
+    "TOT_X_FOOD_S",
+    "TOT_X_ALC_TBC",
+    "TOT_X_TBC",
+    "TOT_X_NRG",
+    "TOT_X_NRG_FOOD",
+    "TOT_X_NRG_FOOD_NP",
+    "TOT_X_NRG_FOOD_S",
+    "TOT_X_FUEL",
+    "TOT_X_HOUS",
+    "TOT_X_EDUC_HLTH_SPR",
+    "TOT_X_FROOPP",
+    "AP",
+    "AP_NRG",
+    "APF",
+    "APM",
+    "TOT_X_AP",
+    "TOT_X_APF",
+    "TOT_X_APM",
+]
+# Code recodes between the legacy and the ECOICOP ver.2 classifications.
+LEGACY_RECODES = {"item": {"CP00": "TOTAL"}}
 # Aggregates whose "children" are not derivable from the code prefix.
 AGGREGATE_CHILDREN = {
     "FOOD": ["FOOD_NP", "FOOD_P"],
@@ -79,6 +129,31 @@ class SliceSpec:
     archive_key: str
     # Rows of the partition that this slice replaces (constant column values).
     subset: dict[str, str] = field(default_factory=dict)
+    # Frozen slices (legacy datasets) are always downloaded in full and replace only
+    # rows with period <= max_period within the subset.
+    max_period: str | None = None
+    recodes: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    @property
+    def frozen(self) -> bool:
+        return self.max_period is not None
+
+    def split_by_unit(self) -> list["SliceSpec"]:
+        """Fallback after an HTTP 413: one sub-slice per unit, each replacing its own rows."""
+        units = self.filters.get("unit")
+        if not isinstance(units, list) or len(units) < 2 or "unit" in self.subset:
+            return [self]
+        out = []
+        for unit in units:
+            out.append(
+                replace(
+                    self,
+                    filters={**self.filters, "unit": unit},
+                    archive_key=f"{self.archive_key}_{unit}",
+                    subset={**self.subset, "unit": unit},
+                )
+            )
+        return out
 
 
 class Ingestor:
@@ -165,7 +240,8 @@ class Ingestor:
                 for unit in scope.hicp_units
             ]
         if table == "hicp_first_release":
-            return [
+            scope = self._cfg.scope
+            specs = [
                 SliceSpec(
                     table,
                     "prc_hicp_fpd",
@@ -180,6 +256,29 @@ class Ingestor:
                 )
                 for unit in scope.first_release_units
             ]
+            # Flash history 2017-2025 comes from the legacy first-published dataset (CP00 = TOTAL).
+            specs.append(
+                SliceSpec(
+                    table,
+                    "prc_hicp_fp",
+                    {
+                        "geo": geo,
+                        "coicop": ["CP00", *DIVISIONS, *LEGACY_AGGREGATES],
+                        "unit": scope.legacy_flash_units,
+                        "release": "FLS",
+                    },
+                    {"coicop": "item", "time": "period"},
+                    ("freq",),
+                    {},
+                    "period",
+                    "value",
+                    f"{geo}_legacy_flash",
+                    {"release": "FLS"},
+                    scope.legacy_flash_max_period,
+                    LEGACY_RECODES,
+                )
+            )
+            return specs
         if table == "hicp_weights":
             return [
                 SliceSpec(
@@ -349,6 +448,21 @@ class Ingestor:
                         rows = await self._ingest_slice(spec, full=full, report=report)
                         report.rows += rows
                         report.slices += 1
+                    except httpx.HTTPStatusException as error:
+                        if error.response.status_code != 413:
+                            logger.exception("slice failed: %s/%s", spec.flow, geo)
+                            report.errors.append(f"{spec.table}/{geo}: {error}")
+                            continue
+                        # Eurostat caps response size: retry the slice one unit at a time.
+                        for sub in spec.split_by_unit():
+                            try:
+                                report.rows += await self._ingest_slice(
+                                    sub, full=full, report=report
+                                )
+                                report.slices += 1
+                            except Exception as inner:  # noqa: BLE001
+                                logger.exception("slice failed: %s/%s", sub.flow, geo)
+                                report.errors.append(f"{sub.table}/{geo}: {inner}")
                     except Exception as error:  # noqa: BLE001 — log and keep going
                         logger.exception("slice failed: %s/%s", spec.flow, geo)
                         report.errors.append(f"{spec.table}/{geo}: {error}")
@@ -375,11 +489,20 @@ class Ingestor:
             for column, value in spec.subset.items():
                 term = pl.col(column) == value
                 cond = term if cond is None else cond & term
+            if spec.max_period:
+                cond = cond & (pl.col(spec.period_col) <= spec.max_period)
             same = partition.filter(cond)
             others = partition.filter(~cond)
         # Incremental: re-download from (latest stored period − lookback) and replace those rows.
+        # Frozen slices (legacy datasets) are always downloaded in full.
         cutoff: str | None = None
-        if not full and same is not None and same.height and spec.period_col == "period":
+        if (
+            not full
+            and not spec.frozen
+            and same is not None
+            and same.height
+            and spec.period_col == "period"
+        ):
             latest = same[spec.period_col].max()
             cutoff = pl.select(
                 pl.lit(latest)
@@ -400,6 +523,11 @@ class Ingestor:
             frame = frame.rename({"value": spec.value_col})
         for column, value in spec.extra.items():
             frame = frame.with_columns(pl.lit(value).alias(column))
+        for column, mapping in spec.recodes.items():
+            if column in frame.columns:
+                frame = frame.with_columns(pl.col(column).replace(mapping))
+        if spec.max_period:
+            frame = frame.filter(pl.col(spec.period_col) <= spec.max_period)
         frame = self._harmonize(frame, spec)
 
         if frame.height == 0:
@@ -413,10 +541,11 @@ class Ingestor:
             logger.info("%s %s: empty slice (%s)", spec.table, geo, "full" if full else "kept")
             return 0
 
-        # Rows to preserve from the existing partition: the other markets, and — on an
-        # incremental run — everything older than the re-downloaded window.
+        # Rows to preserve from the existing partition: the rows outside the subset (other
+        # units / markets / periods), and — on an incremental run — everything older than
+        # the re-downloaded window.
         keep = None
-        if not full and same is not None and same.height:
+        if not full and not spec.frozen and same is not None and same.height:
             keep = same.filter(pl.col(spec.period_col) < cutoff) if cutoff else None
         parts = [p for p in (others, keep, frame) if p is not None and p.height]
         result = parts[0] if len(parts) == 1 else pl.concat(parts, how="vertical_relaxed")
@@ -479,10 +608,10 @@ class Ingestor:
 
     def _absorb_labels(self, data: JsonStatDataset) -> None:
         for dim, labels in data.labels.items():
-            self._labels[dim].update(labels)
+            self._labels["coicop18" if dim == "coicop" else dim].update(labels)
         for dim, codes in data.categories.items():
             for code in codes:
-                self._labels[dim].setdefault(code, code)
+                self._labels["coicop18" if dim == "coicop" else dim].setdefault(code, code)
 
     def _load_labels(self) -> None:
         path = self._store.root / "labels.json"
@@ -503,7 +632,20 @@ class Ingestor:
     # --- Web bundle -------------------------------------------------------------------------
 
     def headline_items(self) -> list[str]:
+        """TOTAL, the 12 divisions, the flash aggregates and every analytical aggregate."""
         base = set(HEADLINE_BASE)
+        try:
+            ea = self._store.read_partition("hicp_latest", "EA")
+            if ea is not None and ea.height:
+                latest = ea.filter(pl.col("unit") == "RCH_A")["period"].max()
+                aggregates = ea.filter(
+                    pl.col("unit") == "RCH_A",
+                    pl.col("period") == latest,
+                    ~pl.col("item").str.starts_with("CP"),
+                )["item"].to_list()
+                base |= set(aggregates)
+        except Exception:  # noqa: BLE001 — no partition yet
+            pass
         try:
             flash = (
                 self._store.scan_table("hicp_first_release")
