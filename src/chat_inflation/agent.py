@@ -328,7 +328,7 @@ async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             "SELECT r.item, COALESCE(i.label, r.item) AS label, r.rate AS yoy_rate, w.weight, "
             "ROUND((w.weight / NULLIF(t.weight, 0) * r.rate)::numeric, 3) AS contribution_pp "
             "FROM r JOIN w ON r.item = w.item CROSS JOIN t "
-            "LEFT JOIN labels i ON i.dim = 'item' AND i.code = r.item "
+            "LEFT JOIN labels i ON i.dim = 'coicop18' AND i.code = r.item "
             "ORDER BY contribution_pp DESC"
         )
         result = await _run_sql(ctx, sql, f"Contributions to {label_of(ctx.labels.get('geo'), geo)} inflation — {p}")
@@ -374,7 +374,7 @@ async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "FROM a JOIN a AS a_prev ON a_prev.item = a.item AND a_prev.year = a.year - 1 "
         "JOIN wt ON wt.item = a.item JOIN wp ON wp.item = a.item "
         "JOIN aa AS aa_cur ON aa_cur.year = a.year JOIN aa AS aa_prev ON aa_prev.year = a.year - 1 "
-        "LEFT JOIN labels i ON i.dim = 'item' AND i.code = a.item "
+        "LEFT JOIN labels i ON i.dim = 'coicop18' AND i.code = a.item "
         "ORDER BY contribution_pp DESC"
     )
     result = await _run_sql(
