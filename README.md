@@ -51,7 +51,7 @@ chart, bar chart) with **Excel** / **CSV** / **SQL** buttons.
 | Table | Eurostat flow | Content |
 |---|---|---|
 | `hicp_latest` | `PRC_HICP_MINR` | HICP monthly, full ECOICOP ver.2 detail (≈540 items), units `RCH_A`, `RCH_M`, `I15`, `I25`, 1996→. Flash values appear at the flash release and are overwritten by finals — one table, no vintages |
-| `hicp_weights` | `PRC_HICP_IW` | Item weights per mille, annual (2023→) |
+| `hicp_weights` | `PRC_HICP_IW` | Item weights per mille, annual (1996→) |
 | `ppi` | `STS_INPP_M`, `STS_INPPD_M`, `STS_INPPND_M` | Producer prices by `market` = total \| domestic \| non_domestic, NACE Rev.2 (industry total `B-D` + sections/divisions/MIG), `indic` = `PRC_PRR` / `PRC_PRR_DOM` / `PRC_PRR_NDOM` (+`_EU`/`_NEU` destinations) |
 | `import_prices` | `STS_INPI_M` | Import prices, CPA 2.1, `indic` `PRC_IMP` (+ EU / non-EU origins) |
 | `labels` | codelists | dim (geo, coicop18, unit, nace_r2, cpa2_1) → code → label |
@@ -80,6 +80,8 @@ them and never sees the provider credentials.
 - annual: exact chain-linking decomposition on annual-average indices with the weights of **both**
   year t and t−1: `c_i = 100·[(w_i^t/1000)·Ī_i(t) − (w_i^{t−1}/1000)·Ī_i(t−1)] / Ī_A(t−1)` (the same
   dual-weight logic Eurostat's method applies to January). A SUM row is returned for the add-up check.
+  Weights and index levels reach back to 1996, so contributions are computable for the whole mirror
+  (annual from 1997, monthly from 1996-02).
 
 | Endpoint | Purpose |
 |---|---|

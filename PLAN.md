@@ -23,7 +23,7 @@ renders tables/charts and exports Excel.
 | Frontend | Custom lightweight SPA, TypeScript compiled with `tsc`, zero framework, Bootstrap 5 + Chart.js + ExcelJS from CDN; no local data layer (v0.2) |
 | Elaboration | Server-side agent: typed tools + guarded `run_sql` on PostgreSQL (v0.2; was browser DuckDB-WASM + server DuckDB) |
 | Storage | PostgreSQL 17 (compose `db` service, named volume) — data tables, labels, releases, stamps, run log (v0.2; was parquet partitions + SQLite) |
-| Data scope | HICP: full ECOICOP ver.2 detail, single vintage; item weights (2023→); PPI total + domestic + non-domestic; import prices. **No** first-release vintages, **no** contributions mirror |
+| Data scope | HICP: full ECOICOP ver.2 detail, single vintage; item weights (1996→); PPI total + domestic + non-domestic; import prices. **No** first-release vintages, **no** contributions mirror |
 | Tools | `contributions` calculator (monthly weight-share formula + exact annual dual-weight) replaces the CTR flow |
 | Access | Public, no auth, behind NPM. Agent endpoint rate-limited: global 30/min + per-IP 6/min |
 | Geos | All European geos published by Eurostat; **UK and US excluded**; `EA`/`EU` for HICP, fixed `EA21`/`EA20`/`EU27_2020` for STS |

@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 TABLE_HELP = {
     "hicp_latest": "HICP monthly, latest vintage (revised); full ECOICOP ver.2 detail. The newest "
     "month may still be the flash estimate (flag 'e'), later overwritten by the final value.",
-    "hicp_weights": "HICP item weights per mille (TOTAL = 1000), annual. Available from 2023.",
+    "hicp_weights": "HICP item weights per mille (TOTAL = 1000), annual, 1996→.",
     "ppi": "Industrial producer prices, NACE Rev.2, NSA; market = total | domestic | "
     "non_domestic (indic: PRC_PRR_NDOM = total exports, PRC_PRR_NDOM_EU / _NEU = euro-area / "
     "non-euro-area destinations); industry total is B-D. Geos: EA21 (euro area from 2026), EA20 "

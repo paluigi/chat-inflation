@@ -352,8 +352,14 @@ async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     year = int(num(args.get("year"), "year", 0, 1996, 2100)) if args.get("year") else None
     if not year:
         raise ToolError("year (YYYY) is required for level='annual'")
-    if year - 1 < 2023:
-        raise ToolError("annual contributions need weights of year t and t-1; weights start 2023")
+    if year - 1 < 1996:
+        raise ToolError("annual contributions need weights of year t and t-1; the mirror starts 1996")
+    has_weights = await ctx.db.one(
+        "SELECT 1 FROM hicp_weights WHERE geo = %s AND year IN (%s, %s) AND item = 'TOTAL' LIMIT 1",
+        (geo, year, year - 1),
+    )
+    if not has_weights:
+        raise ToolError(f"no HICP weights for {geo} in {year - 1}/{year} — annual contributions unavailable")
     list_sql = ", ".join(map(q, items))
     like_t, like_t1 = f"'{year}-%'", f"'{year - 1}-%'"
     sql = (
@@ -581,7 +587,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "computes weight share × annual rate with current-year weights — the same formula "
             "Eurostat publishes. level='annual' (year YYYY) uses the exact chain-linking "
             "decomposition with the weights of BOTH year t and t-1 on annual-average indices. "
-            "A SUM row is appended; compare it with the headline rate. Weights start 2023.",
+            "A SUM row is appended; compare it with the headline rate. Weights exist from 1996.",
             {
                 "type": "object",
                 "properties": {
