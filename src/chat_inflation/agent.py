@@ -19,7 +19,8 @@ from .config import AppConfig
 from .llm import LLMClient
 from .query import QueryService
 
-DIVISIONS = [f"CP{i:02d}" for i in range(1, 13)]
+# ECOICOP ver.2 has 13 divisions (CP13 = residents' consumption abroad)
+DIVISIONS = [f"CP{i:02d}" for i in range(1, 14)]
 DEFAULT_COMPARE = [
     "EA", "EU27_2020", "DE", "FR", "IT", "ES", "NL", "BE", "AT", "PL", "PT", "IE", "FI", "GR",
     "LU", "SK", "SI", "EE", "LV", "LT", "CY", "MT", "HR", "BG", "CZ", "DK", "SE", "HU", "RO",
@@ -293,6 +294,44 @@ async def compare_geos(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return await _run_sql(ctx, sql, f"HICP {u} by country — {item}")
 
 
+WEIGHT_ROUNDING = 0.005  # published weights are rounded to 0.01 per mille
+
+
+def _reconcile_contributions(
+    rows: list[dict[str, Any]],
+    *,
+    rate: float | None,
+    top_weight: float | None,
+    weight_key: str,
+) -> dict[str, Any] | None:
+    """Match the components' contributions to the aggregate's published rate.
+
+    Same logic as the contributions page of the inflation_web dashboard
+    (contributions_model.js, `reconcile`): when the components' published weights add
+    up to the aggregate's weight within the rounding margin of published weights
+    (0.01 per mille), whatever separates their contributions from the published rate
+    is noise and is spread over them in proportion to their weights, so the sum
+    matches the published rate exactly. When they do not, part of the aggregate lies
+    outside the selection and its share of the rate is returned as an 'OTHERS' row.
+    """
+    if rate is None or not rows:
+        return None
+    weights = [float(r.get(weight_key) or 0) for r in rows]
+    published = [w for w in weights if w > 0]
+    gap = rate - sum(float(r.get("contribution_pp") or 0) for r in rows)
+    carries_whole_weight = (
+        top_weight is not None
+        and top_weight > 0
+        and bool(published)
+        and abs(top_weight - sum(published)) <= WEIGHT_ROUNDING * (len(published) + 1)
+    )
+    if carries_whole_weight and sum(weights) > 0:
+        for row, w in zip(rows, weights, strict=True):
+            row["contribution_pp"] = round(float(row.get("contribution_pp") or 0) + gap * w / sum(weights), 3)
+        return None
+    return None if abs(gap) < 0.001 else {"item": "OTHERS", "contribution_pp": round(gap, 3)}
+
+
 async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Contributions to the annual inflation rate of one geo.
 
@@ -300,6 +339,11 @@ async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     Eurostat's published series (prc_hicp_ctr) is built (verified to rounding).
     Annual (year averages): exact chain-linking decomposition with the weights of BOTH
     years: c_i = 100 × [(w_i^t/1000)·Ī_i(t) − (w_i^{t−1}/1000)·Ī_i(t−1)] / Ī_A(t−1).
+
+    The components are then reconciled with the aggregate's published rate, following the
+    logic of the inflation_web dashboard: when their weights add up to the aggregate's
+    weight (within published rounding) the residual is redistributed proportionally to
+    weights so the sum matches the published rate; otherwise the residual is an 'OTHERS' row.
     """
     geo = resolve_geo(ctx, args.get("geo") or "EA")
     requested = [resolve_item(ctx, i) for i in str_list(args.get("items"), "items")]
@@ -333,15 +377,32 @@ async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         )
         result = await _run_sql(ctx, sql, f"Contributions to {label_of(ctx.labels.get('geo'), geo)} inflation — {p}")
         if not result.error and result.rows:
-            headline = ctx.db and await ctx.db.one(
+            headline = await ctx.db.one(
                 "SELECT value FROM hicp_latest WHERE geo = %s AND item = 'TOTAL' AND unit = 'RCH_A' AND period = %s",
                 (geo, p),
             )
+            top_weight = await ctx.db.one(
+                "SELECT weight FROM hicp_weights WHERE geo = %s AND year = %s AND item = 'TOTAL'", (geo, year)
+            )
+            rate = float(headline) if headline is not None else None
+            others = _reconcile_contributions(
+                result.rows,
+                rate=rate,
+                top_weight=float(top_weight) if top_weight is not None else None,
+                weight_key="weight",
+            )
+            if others is not None:
+                result.rows.append({
+                    **others,
+                    "label": "Aggregate outside the selection",
+                    "yoy_rate": None,
+                    "weight": None,
+                })
             total = round(sum(float(r.get("contribution_pp") or 0) for r in result.rows), 3)
             result.rows.append({
                 "item": "SUM",
-                "label": f"Sum of {len(items)} components",
-                "yoy_rate": headline,
+                "label": f"Sum of {len(result.rows) - 1} components",
+                "yoy_rate": rate,
                 "weight": None,
                 "contribution_pp": total,
             })
@@ -387,10 +448,39 @@ async def contributions(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         ctx, sql, f"Contributions to {label_of(ctx.labels.get('geo'), geo)} inflation — annual {year}"
     )
     if not result.error and result.rows:
+        idx_t = await ctx.db.one(
+            "SELECT AVG(value)::float8 FROM hicp_latest WHERE geo = %s AND unit = 'I25' AND item = 'TOTAL' "
+            "AND period LIKE %s",
+            (geo, f"{year}-%"),
+        )
+        idx_t1 = await ctx.db.one(
+            "SELECT AVG(value)::float8 FROM hicp_latest WHERE geo = %s AND unit = 'I25' AND item = 'TOTAL' "
+            "AND period LIKE %s",
+            (geo, f"{year - 1}-%"),
+        )
+        top_weight = await ctx.db.one(
+            "SELECT weight FROM hicp_weights WHERE geo = %s AND year = %s AND item = 'TOTAL'", (geo, year)
+        )
+        rate = 100.0 * (idx_t - idx_t1) / idx_t1 if idx_t is not None and idx_t1 else None
+        others = _reconcile_contributions(
+            result.rows,
+            rate=rate,
+            top_weight=float(top_weight) if top_weight is not None else None,
+            weight_key="weight_t",
+        )
+        if others is not None:
+            result.rows.append({
+                **others,
+                "label": "Aggregate outside the selection",
+                "avg_index_t": None,
+                "avg_index_t1": None,
+                "weight_t": None,
+                "weight_t1": None,
+            })
         total = round(sum(float(r.get("contribution_pp") or 0) for r in result.rows), 3)
         result.rows.append({
             "item": "SUM",
-            "label": f"Sum of {len(items)} components",
+            "label": f"Sum of {len(result.rows) - 1} components",
             "avg_index_t": None,
             "avg_index_t1": None,
             "weight_t": None,
@@ -587,7 +677,11 @@ TOOLS: dict[str, dict[str, Any]] = {
             "computes weight share × annual rate with current-year weights — the same formula "
             "Eurostat publishes. level='annual' (year YYYY) uses the exact chain-linking "
             "decomposition with the weights of BOTH year t and t-1 on annual-average indices. "
-            "A SUM row is appended; compare it with the headline rate. Weights exist from 1996.",
+            "A SUM row is appended; compare it with the headline rate. Weights exist from 1996. "
+            "The components are reconciled with the aggregate's published rate: when their "
+            "weights add up to the aggregate's weight (within published rounding) the residual "
+            "is redistributed proportionally to weights so the sum matches the published rate; "
+            "otherwise the remainder is returned as an 'OTHERS' row.",
             {
                 "type": "object",
                 "properties": {

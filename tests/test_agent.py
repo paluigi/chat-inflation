@@ -81,7 +81,8 @@ async def test_latest_inflation_and_compare_geos(test_db):
 
 @pytest.mark.asyncio
 async def test_contributions_monthly_matches_weight_share(test_db):
-    # headline 3.7 in 2026-11; weights: CP01 150, CP04 100 → contributions 1.5 and 1.0
+    # headline 3.7 in 2026-11; weights: CP01 150, CP04 100 → contributions 1.5 and 1.0;
+    # the two components carry 250 of TOTAL's 1000 → the 1.2 pp residual is an OTHERS row
     rates = pl.DataFrame(
         {
             "geo": ["EA"] * 3,
@@ -108,7 +109,43 @@ async def test_contributions_monthly_matches_weight_share(test_db):
     assert not result.error
     by_item = {r["item"]: r["contribution_pp"] for r in result.rows}
     assert by_item["CP01"] == 1.5 and by_item["CP04"] == 1.0
-    assert by_item["SUM"] == 2.5
+    assert by_item["OTHERS"] == 1.2
+    assert by_item["SUM"] == 3.7
+
+
+@pytest.mark.asyncio
+async def test_contributions_monthly_redistributes_when_weights_complete(test_db):
+    # components carry TOTAL's whole weight (700 + 300 = 1000): raw contributions
+    # 7.0 + 1.5 = 8.5 vs published rate 9.0 → the 0.5 pp residual is spread
+    # proportionally to weights (0.35 / 0.15) so the sum matches the rate
+    rates = pl.DataFrame(
+        {
+            "geo": ["EA"] * 3,
+            "unit": ["RCH_A"] * 3,
+            "item": ["TOTAL", "CP01", "CP04"],
+            "period": ["2026-11"] * 3,
+            "value": [9.0, 10.0, 5.0],
+            "flag": ["", "", ""],
+        }
+    )
+    await test_db.replace_subset("hicp_latest", "EA", {}, rates)
+    weights = pl.DataFrame(
+        {
+            "geo": ["EA"] * 3,
+            "item": ["TOTAL", "CP01", "CP04"],
+            "year": [2026] * 3,
+            "weight": [1000.0, 700.0, 300.0],
+            "flag": ["", "", ""],
+        }
+    )
+    await test_db.replace_subset("hicp_weights", "EA", {}, weights)
+    ctx = make_ctx(test_db)
+    result = await execute_tool("contributions", {"period": "2026-11"}, ctx)
+    assert not result.error
+    by_item = {r["item"]: r["contribution_pp"] for r in result.rows}
+    assert "OTHERS" not in by_item
+    assert by_item["CP01"] == 7.35 and by_item["CP04"] == 1.65
+    assert by_item["SUM"] == 9.0
 
 
 @pytest.mark.asyncio
@@ -142,6 +179,11 @@ async def test_contributions_annual_uses_both_weight_years(test_db):
     assert not result.error, result.error
     row = result.rows[0]
     assert row["item"] == "CP01" and abs(float(row["contribution_pp"]) - 4.2) < 0.01
+    # CP01 carries 220 of TOTAL's 1000 → published rate 5.0 (= 100·(105−100)/100) leaves
+    # a 0.8 pp residual, reported as OTHERS; the SUM row matches the published rate
+    by_item = {r["item"]: r["contribution_pp"] for r in result.rows}
+    assert abs(float(by_item["OTHERS"]) - 0.8) < 0.01
+    assert abs(float(by_item["SUM"]) - 5.0) < 0.01
 
 
 @pytest.mark.asyncio
