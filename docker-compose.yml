@@ -4,9 +4,12 @@ services:
     image: chat-inflation:latest
     container_name: chat-inflation
     restart: unless-stopped
-    env_file: .env # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL (never committed)
+    # Run as the owner of the ./data bind mount (set UID/GID in .env or the shell; defaults to 1000).
+    user: "${UID:-1000}:${GID:-1000}"
     environment:
+      HOME: /tmp
       ADMIN_TOKEN: ${ADMIN_TOKEN:-} # optional: enables POST /api/admin/refresh
+    env_file: .env # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL (never committed)
     ports:
       - "8095:8000" # behind NPM in production; change if the port is taken
     volumes:

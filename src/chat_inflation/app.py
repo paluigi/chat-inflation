@@ -34,7 +34,20 @@ class BundleState:
         self.manifest: dict[str, Any] = {}
 
 
+def _configure_logging() -> None:
+    """Application logs at INFO with our own handler (uvicorn only configures its loggers)."""
+    app_logger = logging.getLogger("chat_inflation")
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
 def create_app(cfg: AppConfig | None = None, *, enable_scheduler: bool | None = None) -> FastAPI:
+    _configure_logging()
     cfg = cfg or load_config()
     secrets = Secrets()
     store = Store(cfg.server.data_dir)

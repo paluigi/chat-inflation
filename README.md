@@ -17,13 +17,15 @@ Eurostat JSON-stat + release calendar  ──►  FastAPI container             
 ## Quick start
 
 ```bash
-cp .env.example .env        # fill in LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
+cp .env.example .env        # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL (+ UID/GID of the host user)
 docker compose up -d --build
 # open http://localhost:8095/  (first start downloads ~40 M rows from Eurostat: ~20 min)
 ```
 
-The mirror lives in `./data` (bind mount): parquet partitions, gzipped raw responses, SQLite state and the
-browser bundle. The first boot runs a full ingest; afterwards the scheduler keeps it current.
+The container runs as `UID:GID` from `.env` (defaults to 1000) so it can write the `./data` bind mount —
+set them to `id -u`/`id -g` of the user owning the checkout. `./data` holds parquet partitions, gzipped raw
+responses, SQLite state and the browser bundle. The first boot runs a full ingest; afterwards the scheduler
+keeps it current (container logs show every ingest).
 
 Without Docker: `uv sync && uv run chat-inflation serve` (build the front end first with
 `cd web && npm install && npm run build`).
