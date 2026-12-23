@@ -125,7 +125,13 @@ async function main(): Promise<void> {
         fetch('/api/status', { cache: 'no-store' }).then((r) => r.json() as Promise<StatusInfo>),
         fetch('/api/labels', { cache: 'no-store' }).then((r) => r.json() as Promise<Record<string, Record<string, string>>>),
       ]);
-      setAxisLabels(labels);
+      setAxisLabels({
+        geo: labels.geo ?? {},
+        item: labels.coicop18 ?? {},
+        unit: labels.unit ?? {},
+        nace: labels.nace_r2 ?? {},
+        cpa: labels.cpa2_1 ?? {},
+      });
       ui.showStatus(status);
     } catch (error) {
       ui.setStatus({ kind: 'err', text: 'Mirror unreachable', title: error instanceof Error ? error.message : String(error) });

@@ -9,6 +9,7 @@ are keyed so that an incremental refresh deletes exactly the rows a slice re-dow
 import json
 import logging
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,17 @@ CREATE INDEX IF NOT EXISTS ppi_nace_geo_period_idx ON ppi (nace, market, geo, pe
 CREATE INDEX IF NOT EXISTS import_prices_cpa_geo_period_idx ON import_prices (cpa, geo, period);
 CREATE INDEX IF NOT EXISTS releases_day_idx ON releases (day);
 """
+
+
+def _json_safe(value: Any) -> Any:
+    """JSON cannot carry Decimal (numeric columns) — convert to float."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 def _subset_sql(subset: dict[str, str], params: list[Any]) -> str:
@@ -156,7 +168,7 @@ class Database:
                 rows = await cursor.fetchmany(max_rows + 1)
         truncated = len(rows) > max_rows
         records = [dict(zip(columns, r, strict=True)) for r in rows[:max_rows]]
-        return columns, records, truncated
+        return columns, [_json_safe(r) for r in records], truncated
 
     async def one(self, sql: str, params: tuple | None = None) -> Any:
         async with self._pool(readonly=True).connection() as conn:
