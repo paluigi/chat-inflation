@@ -39,27 +39,27 @@ hicp_units = ["RCH_A", "RCH_M", "I15", "I25"]
 first_release_units = ["RCH_A", "RCH_M", "I15", "I25"]
 ppi_units = ["PCH_SM", "PCH_PRE", "I15", "I21"]
 import_units = ["PCH_SM", "PCH_PRE", "I15", "I21"]
-ppi_indicator = "PRC_PRR"
-import_indicators = ["PRC_IMP"]
-import_cpa_prefix = "CPA_"
-
-# NACE Rev.2 codes mirrored for PPI (sections + divisions of industry, incl. MIG groupings).
+import_flow = "sts_inpi_m"
+import_indicators = ["PRC_IMP", "PRC_IMP_EU", "PRC_IMP_NEU"]
+# Import prices are published for industry total (B-D) and sections only.
+import_cpa = ["CPA_B-D", "CPA_B", "CPA_C", "CPA_D"]
+# NACE Rev.2 codes mirrored for PPI (industry = B-D in STS price statistics; B-E has no data).
 ppi_nace = [
-    "TOTAL", "B-E", "B", "C", "D", "E",
-    "B05", "B06", "B07", "B08", "B09",
-    "C10-C12", "C13-C15", "C16", "C17", "C18", "C19", "C20", "C21", "C22",
+    "B-D", "B", "B05", "B06", "B07", "B08", "B09",
+    "C", "C10-C12", "C13-C15", "C16", "C17", "C18", "C19", "C20", "C21", "C22",
     "C23", "C24", "C25", "C26", "C27", "C28", "C29", "C30", "C31-C32", "C33",
-    "D35", "E36", "E37-E39",
-    "MIG_NRG", "MIG_INT", "MIG_CAP", "MIG_CDU", "MIG_CND",
+    "D", "D35", "E36",
+    "MIG_ING", "MIG_CAG", "MIG_DCOG", "MIG_NDCOG", "MIG_NRG", "MIG_COG",
 ]
-
-# CPA 2.1 codes mirrored for import prices: total + sections + 2-digit divisions
-# (expanded at ingest time from the live codelist; codes without data are simply absent).
-import_cpa_sections = [
-    "CPA_A", "CPA_B", "CPA_C", "CPA_D", "CPA_E", "CPA_F", "CPA_G", "CPA_H", "CPA_I",
-    "CPA_J", "CPA_K", "CPA_L", "CPA_M", "CPA_N", "CPA_O", "CPA_P", "CPA_Q", "CPA_R",
-    "CPA_S", "CPA_T", "CPA_U",
-]
+# PPI by market: total market (sts_inpp_m) and domestic market (sts_inppd_m).
+[[scope.ppi_markets]]
+name = "total"
+flow = "sts_inpp_m"
+indicator = "PRC_PRR"
+[[scope.ppi_markets]]
+name = "domestic"
+flow = "sts_inppd_m"
+indicator = "PRC_PRR_DOM"
 
 [ingest]
 # Incremental refreshes re-download from (latest stored period − this many months) to catch revisions.
@@ -72,6 +72,7 @@ release_delay_minutes = 15             # first poll after the calendar time (11:
 poll_interval_minutes = 10
 max_poll_hours = 6
 run_on_start = true
+archive_raw = true
 
 [query]
 max_rows = 5000
