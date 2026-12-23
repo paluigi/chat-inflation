@@ -1,0 +1,86 @@
+# Application behaviour (committed). Secrets live in .env only.
+
+[server]
+host = "0.0.0.0"
+port = 8000
+# Where the SPA and data bundle are served from (relative to the working dir).
+web_dir = "web"
+data_dir = "data"
+
+[eurostat]
+base_url = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
+calendar_ics_url = "https://ec.europa.eu/eurostat/o/calendars/eventsIcal?theme=0&category=1"
+user_agent = "chat-inflation/0.1 (Eurostat mirror; contact via GitHub issues)"
+timeout_s = 180
+# Pause between slice downloads (seconds) — be polite with the public API.
+pause_s = 0.5
+
+# Calendar events that trigger an incremental ingest (exact ICS titles, case-sensitive).
+# kind: hicp_flash | hicp_final | ppi | import_prices
+[[calendar.events]]
+title = "Flash estimate inflation euro area"
+kind = "hicp_flash"
+[[calendar.events]]
+title = "Inflation (HICP)"
+kind = "hicp_final"
+[[calendar.events]]
+title = "Industrial producer prices, external & total"
+kind = "ppi"
+[[calendar.events]]
+title = "Industrial producer prices, external and total"
+kind = "ppi"
+[[calendar.events]]
+title = "Industrial import prices"
+kind = "import_prices"
+
+[scope]
+exclude_geos = ["UK", "US"]
+hicp_units = ["RCH_A", "RCH_M", "I15", "I25"]
+first_release_units = ["RCH_A", "RCH_M", "I15", "I25"]
+ppi_units = ["PCH_SM", "PCH_PRE", "I15", "I21"]
+import_units = ["PCH_SM", "PCH_PRE", "I15", "I21"]
+ppi_indicator = "PRC_PRR"
+import_indicators = ["PRC_IMP"]
+import_cpa_prefix = "CPA_"
+
+# NACE Rev.2 codes mirrored for PPI (sections + divisions of industry, incl. MIG groupings).
+ppi_nace = [
+    "TOTAL", "B-E", "B", "C", "D", "E",
+    "B05", "B06", "B07", "B08", "B09",
+    "C10-C12", "C13-C15", "C16", "C17", "C18", "C19", "C20", "C21", "C22",
+    "C23", "C24", "C25", "C26", "C27", "C28", "C29", "C30", "C31-C32", "C33",
+    "D35", "E36", "E37-E39",
+    "MIG_NRG", "MIG_INT", "MIG_CAP", "MIG_CDU", "MIG_CND",
+]
+
+# CPA 2.1 codes mirrored for import prices: total + sections + 2-digit divisions
+# (expanded at ingest time from the live codelist; codes without data are simply absent).
+import_cpa_sections = [
+    "CPA_A", "CPA_B", "CPA_C", "CPA_D", "CPA_E", "CPA_F", "CPA_G", "CPA_H", "CPA_I",
+    "CPA_J", "CPA_K", "CPA_L", "CPA_M", "CPA_N", "CPA_O", "CPA_P", "CPA_Q", "CPA_R",
+    "CPA_S", "CPA_T", "CPA_U",
+]
+
+[ingest]
+# Incremental refreshes re-download from (latest stored period − this many months) to catch revisions.
+lookback_months = 15
+# Full refreshes archive and re-parse every slice; done weekly and on first run.
+full_refresh_cron = "0 3 * * 0"        # Sunday 03:00 UTC
+calendar_refresh_cron = "30 5 * * *"   # daily 05:30 UTC
+safety_check_cron = "0 14 * * *"       # daily 14:00 UTC
+release_delay_minutes = 15             # first poll after the calendar time (11:00 CET)
+poll_interval_minutes = 10
+max_poll_hours = 6
+run_on_start = true
+
+[query]
+max_rows = 5000
+timeout_s = 30
+
+[llm]
+max_tokens = 6000
+temperature = 0.2
+# Provider limit is 100 calls/min on the key; keep a margin and a per-IP cap.
+global_per_minute = 90
+per_ip_per_minute = 20
+max_history_messages = 24
