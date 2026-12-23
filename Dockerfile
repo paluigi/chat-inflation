@@ -6,6 +6,7 @@ COPY web/package.json web/package-lock.json* ./
 RUN npm install --ignore-scripts --no-audit --no-fund
 COPY web/tsconfig.json ./
 COPY web/src ./src
+COPY web/index.html web/styles.css ./
 RUN npm run build
 
 # Stage 2 — Python environment with uv (no dev dependencies).

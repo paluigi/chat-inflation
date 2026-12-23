@@ -70,10 +70,18 @@ Tools: `latest_inflation`, `inflation_series`, `compare_geos`, `flash_vs_final`,
 each view references a result set produced by a tool → table / chart / Excel.
 
 ## Steps
-0. Scaffold (uv, src/, config/app.toml, .env.example, Dockerfile, compose, README + changelog).
-1. `eurostat.py` client + JSON-stat parser, `calendar.py`; pytest with live-captured fixtures.
-2. `store.py` (parquet + SQLite) and `ingest.py` (full + incremental + web bundle); run a real full ingest.
-3. `app.py`: static, `/api/status`, `/api/query` (guardrail), `/api/chat` (proxy, limits); tests.
-4. `scheduler.py`, CLI, Docker build + compose up; healthcheck verified.
-5. Frontend TS: layout, data load, tools, agent loop, tables/charts, Excel; `node --test` with scripted model.
-6. E2E in a real browser against the real LLM; README/CHANGELOG; commits per step.
+0. Scaffold (uv, src/, config/app.toml, .env.example, Dockerfile, compose, README + changelog). — done
+1. `eurostat.py` client + JSON-stat parser, `calendar.py`; pytest with live-captured fixtures. — done
+2. `store.py` (parquet + SQLite) and `ingest.py` (full + incremental + web bundle); run a real full ingest. — done
+   (39.8 M rows, 44 HICP geos, legacy flash backfill; Eurostat 413 limit → per-unit slices)
+3. `app.py`: static, `/api/status`, `/api/query` (guardrail), `/api/chat` (proxy, limits); tests. — done
+4. `scheduler.py`, CLI, Docker build + compose up; healthcheck verified. — scheduler + CLI done, Docker in progress
+5. Frontend TS: layout, data load, tools, agent loop, tables/charts, Excel; `node --test` with scripted model. — done, E2E verified in a real browser
+6. E2E in a real browser against the real LLM; README/CHANGELOG; commits per step. — in progress
+
+## Deviations from the original plan (learned while building)
+- PPI also mirrors the domestic market (`STS_INPPD_M`); industry total is `B-D`, not `B-E`.
+- Flash history before 2026 only exists in the legacy `PRC_HICP_FP` → frozen "legacy flash" slices merged into
+  `hicp_first_release` (`CP00` → `TOTAL`).
+- `EA`/`EU` do not exist in STS price statistics (fixed `EA21`/`EA20`/`EU27_2020`); typed STS tools map them.
+- Headline bundle includes all ~45 analytical aggregates (energy components, core measures, administered prices).
