@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    image: chat-inflation:latest
+    container_name: chat-inflation
+    restart: unless-stopped
+    env_file: .env # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL (never committed)
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-} # optional: enables POST /api/admin/refresh
+    ports:
+      - "8095:8000" # behind NPM in production; change if the port is taken
+    volumes:
+      - ./data:/app/data # Eurostat mirror (parquet partitions, raw archive, SQLite state, web bundle)
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

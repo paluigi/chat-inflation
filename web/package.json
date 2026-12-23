@@ -1,0 +1,15 @@
+{
+  "name": "chat-inflation-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Static SPA: browser-side DuckDB over the Eurostat headline bundle, agent loop, tables, charts, Excel export.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -p tsconfig.json --watch",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

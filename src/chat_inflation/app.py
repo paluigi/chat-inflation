@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
@@ -85,6 +85,7 @@ def create_app(cfg: AppConfig | None = None, *, enable_scheduler: bool | None = 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await _to_thread(queries.open)
+        load_bundle_state()
         await _refresh_query_engine()
         if enable_scheduler:
             await scheduler.start()
@@ -129,13 +130,13 @@ def create_app(cfg: AppConfig | None = None, *, enable_scheduler: bool | None = 
     web_dir: Path = cfg.server.web_dir
     index = web_dir / "index.html"
 
-    @app.get("/", include_in_schema=False)
-    async def index_route():
-        if index.exists():
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
-        return JSONResponse(
-            {"name": "chat-inflation", "version": __version__, "hint": "web/ not built yet"}
-        )
+    if not index.exists():
+
+        @app.get("/", include_in_schema=False)
+        async def index_route():
+            return JSONResponse(
+                {"name": "chat-inflation", "version": __version__, "hint": "web/ not built yet"}
+            )
 
     @app.get("/healthz")
     async def healthz():
@@ -187,7 +188,8 @@ def create_app(cfg: AppConfig | None = None, *, enable_scheduler: bool | None = 
     if store.web_dir.exists():
         app.mount("/data", StaticFiles(directory=store.web_dir), name="bundle")
     if web_dir.exists():
-        app.mount("/static", StaticFiles(directory=web_dir), name="web")
+        # Static SPA last: explicit routes above (/api/*, /healthz, /data/*) take precedence.
+        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
 
     return app
 

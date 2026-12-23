@@ -448,7 +448,7 @@ class Ingestor:
                         rows = await self._ingest_slice(spec, full=full, report=report)
                         report.rows += rows
                         report.slices += 1
-                    except httpx.HTTPStatusException as error:
+                    except httpx.HTTPStatusError as error:
                         if error.response.status_code != 413:
                             logger.exception("slice failed: %s/%s", spec.flow, geo)
                             report.errors.append(f"{spec.table}/{geo}: {error}")

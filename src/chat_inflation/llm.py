@@ -43,9 +43,12 @@ TABLE_HELP = {
     "hicp_contributions": "Eurostat's official contributions to euro area (EA) annual inflation, "
     "in percentage points, by item and month.",
     "ppi": "Industrial producer prices, NACE Rev.2, NSA; market = total | domestic; industry total "
-    "is B-D. Units PCH_SM (y/y %), PCH_PRE (m/m %), I15/I21 (index).",
+    "is B-D. Geos: EA21 (euro area from 2026), EA20 (2023-2025), EU27_2020, countries — there is "
+    "no 'EA'. Units PCH_SM (y/y %), PCH_PRE (m/m %), I15/I21 (index). Prefer the prices_latest / "
+    "prices_series tools.",
     "import_prices": "Import prices in industry, CPA 2.1, NSA; indic PRC_IMP = total imports "
-    "(PRC_IMP_EU / PRC_IMP_NEU = euro-area / non-euro-area origins). Units as for ppi.",
+    "(PRC_IMP_EU / PRC_IMP_NEU = euro-area / non-euro-area origins). Geos as for ppi; "
+    "units as for ppi.",
     "geo_labels": "geo code -> name. EA and EU are changing-composition aggregates; "
     "EA20/EA21/EU27_2020 are fixed-composition.",
     "item_labels": "COICOP (ECOICOP ver.2) code -> name, every item with data.",
@@ -123,9 +126,16 @@ class PromptBuilder:
             "",
             "## How to work",
             "1. Prefer the typed tools for common questions: latest_inflation, inflation_series,",
-            "   compare_geos, flash_vs_final, contributions, release_calendar.",
+            "   compare_geos, flash_vs_final, contributions, release_calendar, prices_latest,",
+            "   prices_series (producer / import prices).",
             "2. Use run_sql for anything else: DuckDB dialect, ONE SELECT statement, always end",
-            "   with ORDER BY and LIMIT (<= 5000).",
+            "   with ORDER BY and LIMIT (<= 5000). Always filter ppi by nace and market, and",
+            "   import_prices by cpa and indic. Canonical queries:",
+            "   - detail item: SELECT period, value FROM hicp_latest WHERE item='CP0111'",
+            "     AND geo='IT' AND unit='RCH_A' ORDER BY period DESC LIMIT 120",
+            "   - producer prices: SELECT period, value FROM ppi WHERE nace='B-D'",
+            "     AND market='total' AND unit='PCH_SM' AND geo='EA21'",
+            "     ORDER BY period DESC LIMIT 24",
             "3. When a tool returns an error, fix the call and retry (max 3 attempts).",
             "",
             "## Final answer protocol",

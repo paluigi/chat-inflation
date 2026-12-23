@@ -1,0 +1,142 @@
+:root {
+  --chat-max: 100vh;
+}
+
+html, body {
+  height: 100%;
+}
+
+.main-row {
+  min-height: calc(100vh - 7.5rem);
+}
+
+.chat-pane, .views-pane {
+  min-height: 70vh;
+}
+
+.chat-log {
+  overflow-y: auto;
+  max-height: calc(100vh - 20rem);
+  padding-right: 0.25rem;
+  scroll-behavior: smooth;
+}
+
+.message {
+  display: flex;
+  margin-bottom: 0.75rem;
+}
+
+.message .bubble {
+  max-width: 92%;
+  padding: 0.6rem 0.9rem;
+  border-radius: 1rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.message.user {
+  justify-content: flex-end;
+}
+
+.message.user .bubble {
+  background: var(--bs-primary);
+  color: #fff;
+  border-bottom-right-radius: 0.25rem;
+  white-space: pre-wrap;
+}
+
+.message.assistant .bubble {
+  background: var(--bs-tertiary-bg);
+  border: 1px solid var(--bs-border-color);
+  border-bottom-left-radius: 0.25rem;
+}
+
+.summary p {
+  margin-bottom: 0.4rem;
+}
+
+.summary p:last-child, .summary .bullet:last-child {
+  margin-bottom: 0;
+}
+
+.summary .bullet {
+  padding-left: 1rem;
+  position: relative;
+}
+
+.summary .bullet::before {
+  content: "•";
+  position: absolute;
+  left: 0.25rem;
+  color: var(--bs-secondary-color);
+}
+
+.summary .bullet.numbered::before {
+  content: none;
+}
+
+.activity {
+  margin-top: 0.5rem;
+  border-top: 1px dashed var(--bs-border-color);
+  padding-top: 0.25rem;
+}
+
+.activity ol {
+  margin-bottom: 0;
+}
+
+.activity li.done {
+  color: var(--bs-secondary-color);
+}
+
+.examples .example-btn {
+  max-width: 100%;
+  white-space: normal;
+  font-size: 0.8rem;
+}
+
+.views {
+  overflow-y: auto;
+}
+
+.view-card .card-body {
+  overflow: auto;
+}
+
+.view-card .sql-pre {
+  margin: 0;
+  border-top: 1px solid var(--bs-border-color);
+  padding: 0.5rem 1rem;
+  white-space: pre-wrap;
+  user-select: all;
+}
+
+.table-responsive {
+  max-height: 60vh;
+}
+
+thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bs-body-bg);
+  z-index: 1;
+}
+
+.align-numeric td:not(:first-child), .align-numeric th:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.placeholder {
+  border-style: dashed;
+}
+
+#load-progress {
+  min-width: 8rem;
+}
+
+@media (max-width: 991.98px) {
+  .chat-log {
+    max-height: 55vh;
+  }
+}
